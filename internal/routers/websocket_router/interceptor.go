@@ -51,13 +51,30 @@ func checkAuth(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger i
 func checkVaultAccess(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger interface {
 	Warn(string, ...zapcore.Field)
 }) bool {
+	if strings.HasPrefix(msg.Type, "Sys") {
+		var required struct {
+			Vault string `json:"vault"`
+		}
+		err := json.Unmarshal(msg.Data, &required)
+		if err != nil && c.UseProtobuf() {
+			_, err = DeReceiveProtobufToDTO(msg.Type, msg.Data, &required)
+		}
+		if err != nil || strings.TrimSpace(required.Vault) == "" {
+			c.ToResponse(code.ErrorInvalidParams.WithDetails("vault is required"), msg.Type+"Ack")
+			return false
+		}
+	}
 	if c.Vaults == "" {
 		return true
 	}
 	var vaultInfo struct {
 		Vault string `json:"vault"`
 	}
-	if err := json.Unmarshal(msg.Data, &vaultInfo); err != nil || vaultInfo.Vault == "" {
+	err := json.Unmarshal(msg.Data, &vaultInfo)
+	if err != nil && strings.HasPrefix(msg.Type, "Sys") && c.UseProtobuf() {
+		_, err = DeReceiveProtobufToDTO(msg.Type, msg.Data, &vaultInfo)
+	}
+	if err != nil || vaultInfo.Vault == "" {
 		return true
 	}
 	if !util.VerifyVaultAccess(c.Vaults, vaultInfo.Vault) {
@@ -97,6 +114,11 @@ func checkRBAC(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger i
 // Returns an empty string if no permission check is required for the given type.
 func resolveRBACFunction(msgType string) string {
 	switch msgType {
+	case "SysProfileList", "SysUnitList", "SysUnitManifest", "SysHistoryList", "SysHistoryHash", "SysBlobDownload":
+		return "config_r"
+	case "SysProfileCreate", "SysProfileRename", "SysProfileDelete", "SysUnitPrepare", "SysUnitCommit":
+		return "config_w"
+
 	case NoteReceiveSync, NoteReceiveCheck, NoteReceiveRePush, FolderReceiveSync:
 		return "note_r"
 	case NoteReceiveModify, NoteReceiveDelete, NoteReceiveRename, FolderReceiveModify, FolderReceiveDelete, FolderReceiveRename:
@@ -123,7 +145,7 @@ func handlePermissionDenied(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMess
 	resPath := resolveResourcePath(msg)
 	c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied: "+resPath), msg.Type+"Ack")
 
-	if !strings.HasSuffix(function, "_w") {
+	if strings.HasPrefix(msg.Type, "Sys") || !strings.HasSuffix(function, "_w") {
 		return false
 	}
 

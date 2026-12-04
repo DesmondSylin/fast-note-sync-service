@@ -23,6 +23,12 @@ func initWebSocketRoutes(wss *pkgapp.WebsocketServer, appContainer *app.App) {
 	fileWSHandler := websocket_router.NewFileWSHandler(appContainer)
 	settingWSHandler := websocket_router.NewSettingWSHandler(appContainer)
 
+	systemWSHandler := websocket_router.NewSystemWSHandler(appContainer)
+	for _, action := range websocket_router.SysActions {
+		wss.Use(action, systemWSHandler.Handle)
+	}
+	wss.UseBinary("01", systemWSHandler.Upload)
+
 	// Note
 	wss.Use(websocket_router.NoteReceiveModify, noteWSHandler.NoteModify)
 	wss.Use(websocket_router.NoteReceiveDelete, noteWSHandler.NoteDelete)

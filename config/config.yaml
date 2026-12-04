@@ -62,6 +62,12 @@ server:
 
 
 app:
+  # Maximum raw bytes per manual system-file sync unit (50 MiB).
+  system-file-unit-max-size: 52428800
+  # Check for unused system-file blobs once per day.
+  system-file-gc-interval: 24h
+  # Keep unreferenced blobs idle for at least 90 days (three months).
+  system-file-blob-idle: 2160h
   # 默认每页显示的项目数
   # Default items per page
   default-page-size: 10

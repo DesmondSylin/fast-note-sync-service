@@ -2,11 +2,13 @@ package app
 
 import (
 	"github.com/haierkeys/fast-note-sync-service/internal/service"
+	"github.com/haierkeys/fast-note-sync-service/pkg/systemsync"
 	"go.uber.org/zap"
 )
 
 // Services encapsulates all business service instances
 type Services struct {
+	SystemFileService  service.SystemFileService
 	VaultService       service.VaultService
 	NoteService        service.NoteService
 	UserService        service.UserService
@@ -52,6 +54,16 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 	}
 
 	s := &Services{}
+	keep := 100
+	if cfg.App.HistoryKeepVersions != nil {
+		keep = *cfg.App.HistoryKeepVersions
+	}
+	maxSize := cfg.App.SystemFileUnitMaxSize
+	if maxSize <= 0 {
+		maxSize = 50 * 1024 * 1024
+	}
+	s.SystemFileService = &service.SysSync{Repository: repos.SystemFileRepo, Blobs: &service.SysBlobStore{Root: "storage", Repository: repos.SystemFileRepo, Locks: &systemsync.BlobLocks{}}, UnitMaxSize: maxSize, KeepVersions: keep}
+
 	s.VaultService = service.NewVaultService(
 		repos.VaultRepo,
 		repos.NoteRepo,

@@ -13,6 +13,22 @@ func AutoMigrate(db *gorm.DB, key string) error {
 	}
 	switch key {
 
+	case "SysProfile":
+		return db.AutoMigrate(SysProfile{})
+
+	case "SysUnit":
+		return db.AutoMigrate(SysUnit{})
+
+	case "SysVersion":
+		return db.AutoMigrate(SysVersion{})
+
+	case "SysVersionFile":
+		return db.AutoMigrate(SysVersionFile{})
+
+	case "SysBlob":
+		return db.AutoMigrate(SysBlob{})
+
+
 	case "AuthToken":
 		return db.AutoMigrate(AuthToken{})
 

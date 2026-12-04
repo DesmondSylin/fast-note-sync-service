@@ -7,6 +7,7 @@ import (
 
 // Repositories encapsulates all repository instances
 type Repositories struct {
+	SystemFileRepo   domain.SystemFileRepository
 	NoteRepo         domain.NoteRepository
 	VaultRepo        domain.VaultRepository
 	UserRepo         domain.UserRepository
@@ -29,6 +30,7 @@ type Repositories struct {
 // initRepositories initializes all repositories
 func initRepositories(d *dao.Dao) *Repositories {
 	return &Repositories{
+		SystemFileRepo:   dao.NewSystemFileRepository(d),
 		NoteRepo:         dao.NewNoteRepository(d),
 		VaultRepo:        dao.NewVaultRepository(d),
 		UserRepo:         dao.NewUserRepository(d),

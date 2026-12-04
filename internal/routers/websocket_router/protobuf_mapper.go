@@ -2,6 +2,7 @@ package websocket_router
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	v1 "github.com/haierkeys/fast-note-sync-service/internal/proto/v1"
@@ -31,6 +32,19 @@ func DeReceivePacket(data []byte) (WebSocketReceiveAction, []byte, error) {
 // DeReceiveProtobufToDTO maps protobuf message data to target DTO object
 // DeReceiveProtobufToDTO 将接收到的 Protobuf 消息数据映射到目标 DTO 对象
 func DeReceiveProtobufToDTO(action WebSocketReceiveAction, data []byte, obj any) (bool, error) {
+	if strings.HasPrefix(string(action), "Sys") {
+		var message v1.SysRequest
+		if err := proto.Unmarshal(data, &message); err != nil {
+			return false, err
+		}
+		encoded, err := json.Marshal(&message)
+		if err != nil {
+			return false, err
+		}
+		err = json.Unmarshal(encoded, obj)
+		return err == nil, err
+	}
+
 	switch action {
 	// "ClientInfo"
 	case ClientReceiveInfo:
@@ -569,6 +583,18 @@ func EnSendDTOToProtobuf(action WebSocketSendAction, res *pkgapp.Res) ([]byte, e
 // enSendDataPayload serializes data payload by action type
 // enSendDataPayload 根据动作类型序列化要发送的数据荷载
 func enSendDataPayload(action WebSocketSendAction, data any) ([]byte, error) {
+	if strings.HasPrefix(string(action), "Sys") {
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			return nil, err
+		}
+		var message v1.SysResponse
+		if err = json.Unmarshal(encoded, &message); err != nil {
+			return nil, err
+		}
+		return proto.Marshal(&message)
+	}
+
 	switch action {
 	case NoteSyncPage:
 		if src, ok := data.(dto.SyncPageMessage); ok {

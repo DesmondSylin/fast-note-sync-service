@@ -35,6 +35,7 @@ type App struct {
 	*Services
 
 	// App-level state and control
+	systemGCCancel   context.CancelFunc
 	shutdownCh       chan struct{}
 	UpgradeSignal    chan string
 	StartTime        time.Time
@@ -85,6 +86,7 @@ func NewApp(cfg *AppConfig, logger *zap.Logger, db *gorm.DB, efs embed.FS) (*App
 
 	// 4. Initialize Services (needs app context for some reason? No, it's just wiring)
 	a.Services = initServices(cfg, infra, repos, logger)
+	a.startSystemFileGC()
 
 	// Load support records
 	a.loadSupportRecords(efs)
@@ -96,6 +98,9 @@ func NewApp(cfg *AppConfig, logger *zap.Logger, db *gorm.DB, efs embed.FS) (*App
 // Close releases resources held by application container
 // Close 释放应用容器持有的资源
 func (a *App) Close() error {
+	if a.systemGCCancel != nil {
+		a.systemGCCancel()
+	}
 	if a.Dao != nil && a.Dao.BleveMgr != nil {
 		if err := a.Dao.BleveMgr.CloseAll(); err != nil {
 			a.logger.Error("failed to close all Bleve indexes", zap.Error(err))
@@ -647,8 +652,6 @@ func (a *App) Shutdown(ctx context.Context) error {
 			a.logger.Warn("Share service shutdown error", zap.Error(err))
 		}
 	}
-
-
 
 	// 0.2 Shutdown CloudflareService
 	if a.CloudflareService != nil {
