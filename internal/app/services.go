@@ -41,7 +41,7 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 		},
 		App: service.AppServiceConfig{
 			SoftDeleteRetentionTime: cfg.App.SoftDeleteRetentionTime,
-			HistoryKeepVersions:     cfg.App.HistoryKeepVersions,
+			NoteHistoryKeepVersions: infra.noteHistoryKeep,
 			HistorySaveDelay:        cfg.App.HistorySaveDelay,
 			ShareTokenExpiry:        cfg.Security.ShareTokenExpiry,
 			ShortLink: service.ShortLinkServiceConfig{

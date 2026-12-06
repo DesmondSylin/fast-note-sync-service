@@ -88,13 +88,18 @@ type NoteService interface {
 	// CountSizeSum 统计 vault 中笔记总数与总大小
 	CountSizeSum(ctx context.Context, vaultID int64, uid int64) error
 
-	// Cleanup cleans up expired soft-deleted notes
-	// Cleanup 清理过期的软删除笔记
+	// Cleanup cleans up expired soft-deleted notes of a single user, together with their history. It does NOT
+	// apply the unlimited-mode recycle bin protection (everything expired is removed); the periodic task
+	// uses CleanupByTime.
+	// Cleanup 清理单一用户过期的软删除笔记及其历史。不套用无限模式的回收桶保护（过期的一律删除）；
+	// 定期清理任务使用 CleanupByTime。
 	Cleanup(ctx context.Context, uid int64) error
 
-	// CleanupByTime cleans up expired soft-deleted notes for all users by cutoff time
-	// CleanupByTime 按截止时间清理所有用户的过期软删除笔记
-	CleanupByTime(ctx context.Context, cutoffTime int64) error
+	// CleanupByTime cleans up expired soft-deleted notes (and their history) for all users by cutoff time.
+	// protectRecycle keeps notes still in the recycle bin (Rename = 0) and only removes tombstones.
+	// CleanupByTime 按截止时间清理所有用户的过期软删除笔记（连同历史）。
+	// protectRecycle 为 true 时保留仍在回收桶中（Rename = 0）的笔记，只清除墓碑。
+	CleanupByTime(ctx context.Context, cutoffTime int64, protectRecycle bool) error
 
 	// ListNeedSnapshot retrieves notes that need snapshot
 	// ListNeedSnapshot 获取需要快照的笔记
@@ -951,17 +956,54 @@ func (s *noteService) Cleanup(ctx context.Context, uid int64) error {
 	}
 
 	cutoffTime := time.Now().Add(-retentionDuration).UnixMilli()
-	err = s.noteRepo.DeletePhysicalByTime(ctx, cutoffTime, uid)
-	if err != nil {
+	if err := s.purgeExpiredNotes(ctx, uid, cutoffTime, false); err != nil {
 		return code.ErrorDBQuery.WithDetails(err.Error())
 	}
 	return nil
 }
 
-// CleanupByTime cleans up expired soft-deleted notes for all users by cutoff time
-// CleanupByTime 按截止时间清理所有用户的过期软删除笔记
-func (s *noteService) CleanupByTime(ctx context.Context, cutoffTime int64) error {
-	return s.noteRepo.DeletePhysicalByTimeAll(ctx, cutoffTime)
+// CleanupByTime cleans up expired soft-deleted notes (and their history) for all users by cutoff time.
+// A failure for one user does not stop the others; the errors are joined and returned so the caller can
+// log them, and the failed user is simply retried on the next run.
+// CleanupByTime 按截止时间清理所有用户的过期软删除笔记（连同历史）。
+// 单一用户失败不会中断其他用户；错误会合并回传供调用方记录，失败的用户在下一次执行时重试。
+func (s *noteService) CleanupByTime(ctx context.Context, cutoffTime int64, protectRecycle bool) error {
+	uids, err := s.userRepo.GetAllUIDs(ctx)
+	if err != nil {
+		return code.ErrorDBQuery.WithDetails(err.Error())
+	}
+
+	var errs []error
+	for i, uid := range uids {
+		// Stagger users to avoid triggering many write transactions at once
+		// 错峰处理各用户，避免瞬间触发大量写事务
+		if i > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+		if err := s.purgeExpiredNotes(ctx, uid, cutoffTime, protectRecycle); err != nil {
+			errs = append(errs, fmt.Errorf("uid %d: %w", uid, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// purgeExpiredNotes physically removes one user's expired deleted notes. History goes first: if deleting it
+// fails the notes are left untouched (and retried next run), so no orphaned history is ever created.
+// Notes and history may live in different databases, so this ordering stands in for a transaction.
+// purgeExpiredNotes 物理清除单一用户过期的已删除笔记。先删历史：历史删除失败时笔记原封不动（下次再试），
+// 因此不会产生孤儿历史。笔记与历史可能在不同数据库，无法放进同一个交易，所以用这个顺序取代交易。
+func (s *noteService) purgeExpiredNotes(ctx context.Context, uid int64, cutoffTime int64, protectRecycle bool) error {
+	ids, err := s.noteRepo.ListExpiredIDs(ctx, cutoffTime, protectRecycle, uid)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := s.historyRepo.DeleteByNoteIDs(ctx, ids, uid); err != nil {
+		return fmt.Errorf("delete note history: %w", err)
+	}
+	return s.noteRepo.DeletePhysicalByIDs(ctx, ids, uid)
 }
 
 // ListNeedSnapshot retrieves notes that need snapshot
@@ -1363,9 +1405,20 @@ func (s *noteService) RecycleClear(ctx context.Context, uid int64, params *dto.N
 		notesToDelete, _ = s.noteRepo.List(ctx, vaultID, 1, 10000, uid, "", true, "", false, "", "", nil)
 	}
 
-	err = s.noteRepo.RecycleClear(ctx, params.Path, params.PathHash, vaultID, uid)
+	// Permanent delete: remove the history first and only then turn the notes into tombstones. If deleting
+	// the history fails the notes stay in the recycle bin so the user can retry.
+	// 永久删除：先删历史，成功后才把笔记标成墓碑。历史删除失败时笔记留在回收桶，使用户可以重试。
+	ids, err := s.noteRepo.ListRecycleIDs(ctx, params.PathHash, vaultID, uid)
 	if err != nil {
 		return code.ErrorDBQuery.WithDetails(err.Error())
+	}
+	if len(ids) > 0 {
+		if err := s.historyRepo.DeleteByNoteIDs(ctx, ids, uid); err != nil {
+			return code.ErrorDBQuery.WithDetails(err.Error())
+		}
+		if err := s.noteRepo.RecycleClear(ctx, ids, vaultID, uid); err != nil {
+			return code.ErrorDBQuery.WithDetails(err.Error())
+		}
 	}
 
 	// Log permanent delete for each item // 为每一项记录彻底删除日志

@@ -174,6 +174,12 @@ func (h *AdminControlHandler) GetConfig(c *gin.Context) {
 		PipelineWindowDown:            cfg.App.PipelineWindowDown,
 	}
 
+	// Note history retention: the value the config file resolves to, i.e. what the next restart will apply
+	// 笔记历史保留策略：设置文件解析后的有效值，也就是下次重启会套用的值
+	noteKeep, noteKeepSource := app.ResolveNoteHistoryKeep(&cfg.App, nil)
+	data.NoteHistoryKeepVersions = &noteKeep
+	data.NoteHistoryKeepVersionsSource = noteKeepSource
+
 	response.ToResponse(code.Success.WithData(data))
 }
 
@@ -185,7 +191,7 @@ func (h *AdminControlHandler) GetConfig(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param params body dto.AdminConfig true "Config Parameters"
-// @Success 200 {object} pkgapp.Res{data=dto.AdminConfig} "Success"
+// @Success 200 {object} pkgapp.Res{data=dto.AdminConfigUpdateResult} "Success"
 // @Failure 403 {object} pkgapp.Res "Insufficient privileges"
 // @Router /api/admin/config [post]
 func (h *AdminControlHandler) UpdateConfig(c *gin.Context) {
@@ -221,6 +227,15 @@ func (h *AdminControlHandler) UpdateConfig(c *gin.Context) {
 		logger.Warn("apiRouter.WebGUI.UpdateConfig invalid historyKeepVersions",
 			zap.Int("value", *params.HistoryKeepVersions))
 		response.ToResponse(code.ErrorInvalidParams.WithDetails("historyKeepVersions must be at least 100"))
+		return
+	}
+
+	// Validate noteHistoryKeepVersions: 0 (unlimited) or at least 100
+	// 验证 noteHistoryKeepVersions：0（无限）或至少 100
+	if params.NoteHistoryKeepVersions != nil && !app.ValidNoteHistoryKeepVersions(*params.NoteHistoryKeepVersions) {
+		logger.Warn("apiRouter.WebGUI.UpdateConfig invalid noteHistoryKeepVersions",
+			zap.Int("value", *params.NoteHistoryKeepVersions))
+		response.ToResponse(code.ErrorInvalidParams.WithDetails("noteHistoryKeepVersions must be 0 (unlimited) or at least 100"))
 		return
 	}
 
@@ -313,6 +328,9 @@ func (h *AdminControlHandler) UpdateConfig(c *gin.Context) {
 	}
 	if params.HistoryKeepVersions != nil {
 		cfg.App.HistoryKeepVersions = params.HistoryKeepVersions
+	}
+	if params.NoteHistoryKeepVersions != nil {
+		cfg.App.NoteHistoryKeepVersions = params.NoteHistoryKeepVersions
 	}
 	if params.HistorySaveDelay != nil {
 		cfg.App.HistorySaveDelay = *params.HistorySaveDelay
@@ -442,7 +460,41 @@ func (h *AdminControlHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 
-	response.ToResponse(code.Success.WithData(params))
+	result := &dto.AdminConfigUpdateResult{AdminConfig: params}
+	if params.NoteHistoryKeepVersions != nil {
+		// The retention policy is resolved once at startup, so the change needs a restart; the impacts compare
+		// the new value with the policy the running service applies right now
+		// 保留策略只在启动时解析一次，所以变更需要重启；影响提示是拿新值与服务目前执行中的政策相比
+		runningKeep, _ := h.App.NoteHistoryKeep()
+		result.RestartRequired = []string{dto.AdminRestartKeyNoteHistoryKeepVersions}
+		result.RetentionImpacts = noteHistoryRetentionImpacts(runningKeep, *params.NoteHistoryKeepVersions, cfg.App.SoftDeleteRetentionTime)
+	}
+
+	response.ToResponse(code.Success.WithData(result))
+}
+
+// noteHistoryRetentionImpacts lists the data categories that may be permanently deleted once newKeep
+// replaces runningKeep (0 = unlimited): tightening from unlimited to finite exposes expired note versions
+// and, when the recycle bin retention is active, expired recycle bin items; lowering a finite N only
+// exposes note versions. Loosening never deletes anything.
+// noteHistoryRetentionImpacts 列出 newKeep 取代 runningKeep（0 = 无限）后可能被永久删除的数据类别：
+// 从无限改为有限会让过期的笔记版本，以及（回收桶保留期有效时）过期的回收桶项目符合清理条件；
+// 调低有限的 N 只会影响笔记版本；放宽则不会删除任何东西。
+func noteHistoryRetentionImpacts(runningKeep, newKeep int, softDeleteRetentionTime string) []string {
+	switch {
+	case newKeep == 0:
+		return nil
+	case runningKeep == 0:
+		impacts := []string{dto.AdminImpactNoteHistoryVersions}
+		if d, err := util.ParseDuration(softDeleteRetentionTime); softDeleteRetentionTime != "" && err == nil && d > 0 {
+			impacts = append(impacts, dto.AdminImpactRecycleBinItems)
+		}
+		return impacts
+	case newKeep < runningKeep:
+		return []string{dto.AdminImpactNoteHistoryVersions}
+	default:
+		return nil
+	}
 }
 
 // GetUserDatabaseConfig retrieves user database configuration (requires admin privileges)

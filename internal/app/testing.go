@@ -19,12 +19,24 @@ func NewTestApp(svcs *Services, dbs ...*gorm.DB) *App {
 		db = dbs[0]
 	}
 
+	cfg := &AppConfig{}
+	keep, source := ResolveNoteHistoryKeep(&cfg.App, nil)
 	return &App{
 		Infra: &Infra{
-			logger: zap.NewNop(), // safe nop logger, prevents Logger() panic // 安全的 nop logger，防止 Logger() panic
-			config: &AppConfig{},
-			DB:     db,
+			logger:                zap.NewNop(), // safe nop logger, prevents Logger() panic // 安全的 nop logger，防止 Logger() panic
+			config:                cfg,
+			DB:                    db,
+			noteHistoryKeep:       keep,
+			noteHistoryKeepSource: source,
 		},
 		Services: svcs,
 	}
+}
+
+// SetNoteHistoryKeepForTest overrides the note history retention policy resolved at startup, so tests can
+// simulate a running service in unlimited (0) or finite mode.
+// SetNoteHistoryKeepForTest 覆盖启动时解析的笔记历史保留策略，让测试可以模拟以无限（0）或有限模式运行的服务。
+func (a *App) SetNoteHistoryKeepForTest(keep int, source string) {
+	a.noteHistoryKeep = keep
+	a.noteHistoryKeepSource = source
 }

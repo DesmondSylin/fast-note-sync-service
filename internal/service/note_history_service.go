@@ -5,6 +5,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,6 +37,12 @@ type NoteHistoryService interface {
 	// List retrieves history version list for a specified note
 	// List 获取指定笔记的历史版本列表
 	List(ctx context.Context, uid int64, params *dto.NoteHistoryListRequest, pager *app.Pager) ([]*dto.NoteHistoryNoContentDTO, int64, error)
+
+	// ListCursor lists history metadata (no content) of a note with cursor pagination, newest first, without
+	// counting. Optional params.Before bounds the creation time; params.IsRecycle targets a recycle bin note.
+	// ListCursor 以 cursor 分页列出笔记的历史 metadata（不含内容），由新到旧，不做 count。
+	// params.Before 可限制建立时间上界；params.IsRecycle 指定回收桶中的笔记。
+	ListCursor(ctx context.Context, uid int64, params *dto.NoteHistoryCursorRequest) (*dto.NoteHistoryCursorResult, error)
 
 	// RestoreFromHistory restores note content from a history version
 	// RestoreFromHistory 从历史版本恢复笔记内容
@@ -73,8 +81,7 @@ type noteHistoryService struct {
 // NewNoteHistoryService 创建 NoteHistoryService 实例
 func NewNoteHistoryService(historyRepo domain.NoteHistoryRepository, noteRepo domain.NoteRepository, userRepo domain.UserRepository, vaultSvc VaultService, folderSvc FolderService, noteSvc NoteService, backupSvc BackupService, gitSyncSvc GitSyncService, logger *zap.Logger, config *AppServiceConfig) NoteHistoryService {
 	if config == nil {
-		defaultHistoryKeepVersions := 100
-		config = &AppServiceConfig{HistoryKeepVersions: &defaultHistoryKeepVersions}
+		config = &AppServiceConfig{NoteHistoryKeepVersions: 100}
 	}
 	return &noteHistoryService{
 		historyRepo:    historyRepo,
@@ -217,6 +224,93 @@ func (s *noteHistoryService) List(ctx context.Context, uid int64, params *dto.No
 		results = append(results, s.domainToNoContentDTO(h))
 	}
 	return results, count, nil
+}
+
+const (
+	// historyCursorDefaultLimit / historyCursorMaxLimit bound the batch size of ListCursor
+	// historyCursorDefaultLimit / historyCursorMaxLimit 限制 ListCursor 的每批笔数
+	historyCursorDefaultLimit = 20
+	historyCursorMaxLimit     = 100
+)
+
+// parseHistoryCursor parses a "<version>_<id>" cursor; an empty cursor means "from the newest".
+// parseHistoryCursor 解析 "<version>_<id>" 格式的 cursor；空字串表示从最新开始。
+func parseHistoryCursor(cursor string) (version, id int64, err error) {
+	if cursor == "" {
+		return 0, 0, nil
+	}
+	versionPart, idPart, ok := strings.Cut(cursor, "_")
+	if !ok {
+		return 0, 0, errors.New("invalid cursor")
+	}
+	if version, err = strconv.ParseInt(versionPart, 10, 64); err != nil || version <= 0 {
+		return 0, 0, errors.New("invalid cursor")
+	}
+	if id, err = strconv.ParseInt(idPart, 10, 64); err != nil || id <= 0 {
+		return 0, 0, errors.New("invalid cursor")
+	}
+	return version, id, nil
+}
+
+// ListCursor lists history metadata of a note with cursor pagination
+// ListCursor 以 cursor 分页列出笔记的历史 metadata
+func (s *noteHistoryService) ListCursor(ctx context.Context, uid int64, params *dto.NoteHistoryCursorRequest) (*dto.NoteHistoryCursorResult, error) {
+	cursorVersion, cursorID, err := parseHistoryCursor(params.Cursor)
+	if err != nil {
+		return nil, code.ErrorInvalidParams.WithDetails("invalid cursor")
+	}
+
+	limit := params.Limit
+	if limit <= 0 {
+		limit = historyCursorDefaultLimit
+	}
+	if limit > historyCursorMaxLimit {
+		limit = historyCursorMaxLimit
+	}
+
+	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
+	if err != nil {
+		return nil, err
+	}
+
+	pathHash := params.PathHash
+	if pathHash == "" {
+		pathHash = util.EncodeHash32(params.Path)
+	}
+
+	// A permanently deleted note is no longer in the recycle bin (Rename = 2), so it reports "not found"
+	// 永久删除的笔记已不在回收桶（Rename = 2），所以会回「笔记不存在」
+	note, err := s.noteRepo.GetByPathHashIncludeRecycle(ctx, pathHash, vaultID, uid, params.IsRecycle)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, code.ErrorNoteNotFound
+		}
+		return nil, code.ErrorDBQuery.WithDetails(err.Error())
+	}
+	if note == nil {
+		return nil, code.ErrorNoteNotFound
+	}
+
+	// The repository returns up to limit+1 rows: the extra one only tells us whether older versions exist
+	// repository 最多回传 limit+1 笔：多出的那一笔只用来判断是否还有更旧的版本
+	histories, err := s.historyRepo.ListMetaByNoteIDCursor(ctx, note.ID, cursorVersion, cursorID, params.Before, limit, uid)
+	if err != nil {
+		return nil, code.ErrorDBQuery.WithDetails(err.Error())
+	}
+
+	result := &dto.NoteHistoryCursorResult{List: make([]*dto.NoteHistoryNoContentDTO, 0, limit)}
+	if len(histories) > limit {
+		result.HasMore = true
+		histories = histories[:limit]
+	}
+	for _, h := range histories {
+		result.List = append(result.List, s.domainToNoContentDTO(h))
+	}
+	if result.HasMore {
+		last := histories[len(histories)-1]
+		result.NextCursor = fmt.Sprintf("%d_%d", last.Version, last.ID)
+	}
+	return result, nil
 }
 
 // ProcessDelay processes note history with delay (calculates diff and saves patch version)
@@ -430,6 +524,12 @@ func (s *noteHistoryService) RestoreFromHistory(ctx context.Context, uid int64, 
 // CleanupByTime cleans up history records by cutoff time, keeping recent N versions per note
 // CleanupByTime 按截止时间清理历史记录，保留每个笔记最近 N 个版本
 func (s *noteHistoryService) CleanupByTime(ctx context.Context, cutoffTime int64, keepVersions int) error {
+	// keepVersions <= 0 means unlimited retention: never delete versions by time
+	// keepVersions <= 0 表示无限保留：不依时间删除任何版本
+	if keepVersions <= 0 {
+		return nil
+	}
+
 	// Get all user UIDs
 	// 获取所有用户 UID
 	uids, err := s.userRepo.GetAllUIDs(ctx)
@@ -476,30 +576,27 @@ func (s *noteHistoryService) CleanupByTime(ctx context.Context, cutoffTime int64
 	return nil
 }
 
-// cleanupExcessVersions cleans up history records exceeding version count limit
-// Delete oldest version when note history versions exceed HistoryKeepVersions
-// cleanupExcessVersions 清理超过版本数量限制的历史记录
-// 当笔记的历史版本数超过 HistoryKeepVersions 时，删除最旧的版本
+// cleanupExcessVersions deletes the single oldest version of a note once its version count exceeds the
+// retention limit resolved at startup (AppServiceConfig.NoteHistoryKeepVersions). 0 = unlimited: skipped.
+// At most one version is deleted per call, so N is a soft cap (the surplus drains one per new version).
+// cleanupExcessVersions 在笔记的版本数超过启动时解析的保留上限（AppServiceConfig.NoteHistoryKeepVersions）后，
+// 删除该笔记最旧的 1 个版本。0 = 无限保留：直接略过。每次最多只删 1 笔，所以 N 是宽松上限（超出的部分随新版本逐笔消化）。
 func (s *noteHistoryService) cleanupExcessVersions(ctx context.Context, noteID int64, uid int64) error {
-	// Get version retention count from configuration
-	// 获取配置中的版本保留数
-	keepVersions := 100 // Default value // 默认值
-	if s.config != nil && s.config.HistoryKeepVersions != nil {
-		if *s.config.HistoryKeepVersions == 0 {
-			// Explicit 0 means keep unlimited versions, skip cleanup entirely
-			// 显式 0 表示无限保留版本，不做清理
-			return nil
-		}
-		if *s.config.HistoryKeepVersions > 0 {
-			keepVersions = *s.config.HistoryKeepVersions
-		}
+	keepVersions := 100 // Defensive default when the config is missing // 配置缺失时的防御性默认值
+	if s.config != nil {
+		keepVersions = s.config.NoteHistoryKeepVersions
+	}
+	if keepVersions <= 0 {
+		// 0 means keep unlimited versions, skip cleanup entirely
+		// 0 表示无限保留版本，不做清理
+		return nil
 	}
 
-	// Get all history versions for this note
-	// 获取该笔记的所有历史版本
-	histories, _, err := s.historyRepo.ListByNoteID(ctx, noteID, 1, keepVersions+1, uid)
+	// A page of size 1 only reads one version's files; the total count comes back with it.
+	// 每页 1 笔只会读 1 个版本的文件，同时会带回总数。
+	_, total, err := s.historyRepo.ListByNoteID(ctx, noteID, 1, 1, uid)
 	if err != nil {
-		s.logger.Warn("failed to list note histories for cleanup",
+		s.logger.Warn("failed to count note histories for cleanup",
 			zap.Int64("noteID", noteID),
 			zap.Int64("uid", uid),
 			zap.Error(err))
@@ -508,19 +605,25 @@ func (s *noteHistoryService) cleanupExcessVersions(ctx context.Context, noteID i
 
 	// No cleanup needed if version count does not exceed limit
 	// 如果版本数未超过限制，无需清理
-	if len(histories) <= keepVersions {
+	if total <= int64(keepVersions) {
 		return nil
 	}
 
-	// Delete oldest version exceeding limit
-	// histories are sorted by Version DESC, so the last one is the oldest
-	// 删除超出限制的最旧版本
-	// histories 已按 Version DESC 排序，所以最后一个是最旧的
-	oldestHistory := histories[len(histories)-1]
-	if err := s.historyRepo.Delete(ctx, oldestHistory.ID, uid); err != nil {
+	// Versions are sorted by Version DESC, so page `total` with size 1 is the oldest one
+	// 版本按 Version DESC 排序，所以每页 1 笔的第 total 页就是最旧的版本
+	oldest, _, err := s.historyRepo.ListByNoteID(ctx, noteID, int(total), 1, uid)
+	if err != nil || len(oldest) == 0 {
+		s.logger.Warn("failed to load oldest note history for cleanup",
+			zap.Int64("noteID", noteID),
+			zap.Int64("uid", uid),
+			zap.Error(err))
+		return nil // Does not affect main flow // 不影响主流程
+	}
+
+	if err := s.historyRepo.Delete(ctx, oldest[0].ID, uid); err != nil {
 		s.logger.Warn("failed to delete excess history version",
 			zap.Int64("noteID", noteID),
-			zap.Int64("historyID", oldestHistory.ID),
+			zap.Int64("historyID", oldest[0].ID),
 			zap.Int64("uid", uid),
 			zap.Error(err))
 		return nil // Does not affect main flow // 不影响主流程

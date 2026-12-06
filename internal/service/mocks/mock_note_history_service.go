@@ -45,6 +45,14 @@ func (m *MockNoteHistoryService) List(ctx context.Context, uid int64, params *dt
 	return nil, args.Get(1).(int64), args.Error(2)
 }
 
+func (m *MockNoteHistoryService) ListCursor(ctx context.Context, uid int64, params *dto.NoteHistoryCursorRequest) (*dto.NoteHistoryCursorResult, error) {
+	args := m.Called(ctx, uid, params)
+	if v := args.Get(0); v != nil {
+		return v.(*dto.NoteHistoryCursorResult), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
 func (m *MockNoteHistoryService) RestoreFromHistory(ctx context.Context, uid int64, historyID int64) (*dto.NoteDTO, error) {
 	args := m.Called(ctx, uid, historyID)
 	if v := args.Get(0); v != nil {

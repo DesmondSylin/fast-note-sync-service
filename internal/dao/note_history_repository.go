@@ -246,6 +246,56 @@ func (r *noteHistoryRepository) ListByNoteID(ctx context.Context, noteID int64, 
 	return results, count, nil
 }
 
+// toDomainMeta converts a database model to a domain model WITHOUT touching the content files, so listing
+// stays cheap and a version whose files are missing can still be listed (DiffPatch/Content stay empty).
+// toDomainMeta 将数据库模型转换为领域模型，但不读取内容文件：列表保持低成本，内容文件缺失的版本仍能被列出
+// （DiffPatch／Content 保持为空）。
+func (r *noteHistoryRepository) toDomainMeta(m *model.NoteHistory) *domain.NoteHistory {
+	return &domain.NoteHistory{
+		ID:            m.ID,
+		NoteID:        m.NoteID,
+		VaultID:       m.VaultID,
+		Path:          m.Path,
+		ContentHash:   m.ContentHash,
+		ClientName:    m.ClientName,
+		ClientType:    m.ClientType,
+		ClientVersion: m.ClientVersion,
+		Version:       m.Version,
+		CreatedAt:     time.Time(m.CreatedAt),
+		UpdatedAt:     time.Time(m.UpdatedAt),
+	}
+}
+
+// ListMetaByNoteIDCursor lists history metadata of a note with keyset pagination (version DESC, id DESC).
+// It never counts and never reads content files. The id tiebreaker matters because Migrate can merge the
+// history of an old note into a new one, so a version number is not guaranteed to be unique per note.
+// ListMetaByNoteIDCursor 以 keyset 分页（version DESC, id DESC）列出笔记的历史 metadata。
+// 不做 count，也不读内容文件。需要 id 作为次要排序，是因为改名时 Migrate 会把旧笔记的历史并入新笔记，
+// 版本号不保证在单一笔记内唯一。
+func (r *noteHistoryRepository) ListMetaByNoteIDCursor(ctx context.Context, noteID, cursorVersion, cursorID, before int64, limit int, uid int64) ([]*domain.NoteHistory, error) {
+	u := r.noteHistory(uid).NoteHistory
+	q := u.WithContext(ctx).Where(u.NoteID.Eq(noteID))
+	if before > 0 {
+		q = q.Where(u.CreatedAt.Lt(timex.Time(time.UnixMilli(before))))
+	}
+
+	db := q.UnderlyingDB()
+	if cursorVersion > 0 {
+		db = db.Where("(version < ? OR (version = ? AND id < ?))", cursorVersion, cursorVersion, cursorID)
+	}
+
+	var models []*model.NoteHistory
+	if err := db.Order("version DESC, id DESC").Limit(limit + 1).Find(&models).Error; err != nil {
+		return nil, err
+	}
+
+	results := make([]*domain.NoteHistory, 0, len(models))
+	for _, m := range models {
+		results = append(results, r.toDomainMeta(m))
+	}
+	return results, nil
+}
+
 // GetLatestVersion retrieves the latest version number of the note
 // GetLatestVersion 获取笔记的最新版本号
 func (r *noteHistoryRepository) GetLatestVersion(ctx context.Context, noteID, uid int64) (int64, error) {
@@ -289,24 +339,28 @@ func (r *noteHistoryRepository) GetNoteIDsWithOldHistory(ctx context.Context, cu
 // DeleteOldVersions deletes old version history records, keeping the most recent N versions
 // DeleteOldVersions 删除旧版本历史记录，保留最近 N 个版本
 func (r *noteHistoryRepository) DeleteOldVersions(ctx context.Context, noteID int64, cutoffTime int64, keepVersions int, uid int64) error {
+	// keepVersions <= 0 means unlimited retention, nothing may be deleted by time
+	// keepVersions <= 0 表示无限保留，不得依时间删除任何版本
+	if keepVersions <= 0 {
+		return nil
+	}
+
 	return r.dao.ExecuteWrite(ctx, uid, r, func(db *gorm.DB) error {
 		u := r.noteHistory(uid).NoteHistory
 
 		// First get the minimum version number of the most recent N versions to be retained
 		// 先获取需要保留的最近 N 个版本的最小版本号
 		var minKeepVersion int64 = 0
-		if keepVersions > 0 {
-			histories, err := u.WithContext(ctx).
-				Where(u.NoteID.Eq(noteID)).
-				Order(u.Version.Desc()).
-				Limit(keepVersions).
-				Find()
-			if err != nil {
-				return err
-			}
-			if len(histories) > 0 {
-				minKeepVersion = histories[len(histories)-1].Version
-			}
+		histories, err := u.WithContext(ctx).
+			Where(u.NoteID.Eq(noteID)).
+			Order(u.Version.Desc()).
+			Limit(keepVersions).
+			Find()
+		if err != nil {
+			return err
+		}
+		if len(histories) > 0 {
+			minKeepVersion = histories[len(histories)-1].Version
 		}
 
 		cutoffTimeValue := timex.Time(time.UnixMilli(cutoffTime))
@@ -323,7 +377,7 @@ func (r *noteHistoryRepository) DeleteOldVersions(ctx context.Context, noteID in
 			q = q.Where(u.Version.Lt(minKeepVersion))
 		}
 
-		histories, err := q.Find()
+		histories, err = q.Find()
 		if err != nil {
 			return err
 		}
@@ -424,6 +478,66 @@ func (r *noteHistoryRepository) DeleteByVaultID(ctx context.Context, vaultID, ui
 
 		return nil
 	})
+}
+
+// historyDeleteBatchSize bounds the number of note IDs / history IDs per SQL statement, staying well
+// under SQLite's bound-variable limit.
+// historyDeleteBatchSize 限制单条 SQL 的笔记 ID／历史 ID 数量，远低于 SQLite 的绑定变量上限。
+const historyDeleteBatchSize = 500
+
+// DeleteByNoteIDs deletes all history of the given notes in batches. Rows are removed before folders, so a
+// failed batch leaves its remaining rows (and their content) intact and a retry can finish the job.
+// DeleteByNoteIDs 分批删除指定笔记的所有历史记录。先删资料列再删目录，所以失败的批次会保留剩下的资料列与内容，重试即可完成。
+func (r *noteHistoryRepository) DeleteByNoteIDs(ctx context.Context, noteIDs []int64, uid int64) error {
+	for start := 0; start < len(noteIDs); start += historyDeleteBatchSize {
+		batch := noteIDs[start:min(start+historyDeleteBatchSize, len(noteIDs))]
+
+		// deletedIDs only holds rows that are really gone, so their folders are cleaned up even when
+		// a later chunk fails
+		// deletedIDs 只记录确实已删除的资料列，所以即使后面的区块失败，它们的目录仍会被清理
+		var deletedIDs []int64
+		err := r.dao.ExecuteWrite(ctx, uid, r, func(db *gorm.DB) error {
+			deletedIDs = deletedIDs[:0]
+			u := r.noteHistory(uid).NoteHistory
+
+			rows, err := u.WithContext(ctx).Where(u.NoteID.In(batch...)).Select(u.ID).Find()
+			if err != nil {
+				return err
+			}
+			historyIDs := make([]int64, 0, len(rows))
+			for _, row := range rows {
+				historyIDs = append(historyIDs, row.ID)
+			}
+
+			// Delete by the exact IDs we found, so a version created concurrently is never
+			// removed without its folder being cleaned up
+			// 依查到的确切 ID 删除，避免并发新增的版本被删除资料列却没清理目录
+			for i := 0; i < len(historyIDs); i += historyDeleteBatchSize {
+				chunk := historyIDs[i:min(i+historyDeleteBatchSize, len(historyIDs))]
+				if _, err := u.WithContext(ctx).Where(u.ID.In(chunk...)).Delete(); err != nil {
+					return err
+				}
+				deletedIDs = append(deletedIDs, chunk...)
+			}
+			return nil
+		})
+
+		for _, id := range deletedIDs {
+			folder := r.dao.GetNoteHistoryFolderPath(uid, id)
+			if rmErr := r.dao.RemoveContentFolder(folder); rmErr != nil {
+				r.dao.Logger().Warn("failed to delete history folder",
+					zap.Int64(logger.FieldUID, uid),
+					zap.Int64("historyId", id),
+					zap.String("folder", folder),
+					zap.Error(rmErr),
+				)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Ensure noteHistoryRepository implements domain.NoteHistoryRepository interface

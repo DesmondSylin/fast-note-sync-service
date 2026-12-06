@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -205,4 +206,182 @@ func TestAdminControlHandler_UpdateConfig_InvalidExpiry(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 	assertResponseCode(t, w, code.ErrorInvalidParams.Code())
 	assert.Contains(t, w.Body.String(), "webguiLoginTokenExpiry format invalid")
+}
+
+// ---------------------------------------------------------------------------
+// Note history retention setting (note-history-keep-versions)
+// ---------------------------------------------------------------------------
+
+// setupNoteKeepConfigFile points the config at a real file with the given YAML, as UpdateConfig saves to it.
+// setupNoteKeepConfigFile 把设置指到一个内容为给定 YAML 的真实文件，因为 UpdateConfig 会存回文件。
+func setupNoteKeepConfigFile(t *testing.T, testApp *app.App, yaml string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	assert.NoError(t, os.WriteFile(path, []byte(yaml), 0644))
+	testApp.Config().File = path
+	return path
+}
+
+func updateNoteKeep(t *testing.T, handler *AdminControlHandler, body string) map[string]any {
+	t.Helper()
+	c, w := newAdminTestContext("POST", "/api/admin/config", body, 1)
+	handler.UpdateConfig(c)
+	assert.Equal(t, http.StatusOK, w.Code)
+	return decodeRes(t, w)
+}
+
+func stringsOf(v any) []string {
+	var out []string
+	if list, ok := v.([]any); ok {
+		for _, item := range list {
+			out = append(out, item.(string))
+		}
+	}
+	return out
+}
+
+func TestAdminControlHandler_UpdateConfig_NoteHistoryKeepRejectsInvalidValues(t *testing.T) {
+	for _, body := range []string{`{"noteHistoryKeepVersions":50}`, `{"noteHistoryKeepVersions":1}`, `{"noteHistoryKeepVersions":-1}`} {
+		handler, testApp, _ := newTestAdminHandler()
+		const original = "app:\n  history-keep-versions: 100\n"
+		path := setupNoteKeepConfigFile(t, testApp, original)
+
+		res := updateNoteKeep(t, handler, body)
+
+		assert.Equal(t, float64(code.ErrorInvalidParams.Code()), res["code"], body)
+		saved, err := os.ReadFile(path)
+		assert.NoError(t, err)
+		assert.Equal(t, original, string(saved), "config file must stay untouched for %s", body)
+		assert.Nil(t, testApp.Config().App.NoteHistoryKeepVersions, "in-memory config must stay untouched for %s", body)
+	}
+}
+
+func TestAdminControlHandler_UpdateConfig_NoteHistoryKeepAcceptsZeroAndHundredPlus(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{`{"noteHistoryKeepVersions":0}`, "note-history-keep-versions: 0"},
+		{`{"noteHistoryKeepVersions":100}`, "note-history-keep-versions: 100"},
+		{`{"noteHistoryKeepVersions":300}`, "note-history-keep-versions: 300"},
+	} {
+		handler, testApp, _ := newTestAdminHandler()
+		legacy := 100
+		testApp.Config().App.HistoryKeepVersions = &legacy
+		path := setupNoteKeepConfigFile(t, testApp, "app:\n  history-keep-versions: 100\n")
+
+		res := updateNoteKeep(t, handler, tc.body)
+
+		assert.Equal(t, float64(code.Success.Code()), res["code"], tc.body)
+		saved, _ := os.ReadFile(path)
+		assert.Contains(t, string(saved), tc.want)
+		assert.Contains(t, string(saved), "\n    history-keep-versions: 100\n", "legacy key must not change")
+	}
+}
+
+func TestAdminControlHandler_UpdateConfig_OtherFieldsDoNotWriteNoteHistoryKey(t *testing.T) {
+	handler, testApp, _ := newTestAdminHandler()
+	legacy := 300
+	testApp.Config().App.HistoryKeepVersions = &legacy
+	path := setupNoteKeepConfigFile(t, testApp, "app:\n  history-keep-versions: 300\n")
+
+	res := updateNoteKeep(t, handler, `{"historySaveDelay":"20s"}`)
+
+	assert.Equal(t, float64(code.Success.Code()), res["code"])
+	saved, _ := os.ReadFile(path)
+	assert.NotContains(t, string(saved), "note-history-keep-versions")
+	assert.Contains(t, string(saved), "\n    history-keep-versions: 300\n")
+	data := res["data"].(map[string]any)
+	assert.NotContains(t, data, "restartRequired")
+	assert.NotContains(t, data, "retentionImpacts")
+	keep, source := testApp.NoteHistoryKeep()
+	assert.Equal(t, 100, keep, "running policy is whatever the service resolved at startup")
+	assert.Equal(t, app.NoteHistoryKeepSourceInherited, source)
+}
+
+func TestAdminControlHandler_UpdateConfig_NoteHistoryKeepUnlimitedToFiniteListsBothImpacts(t *testing.T) {
+	handler, testApp, _ := newTestAdminHandler()
+	testApp.SetNoteHistoryKeepForTest(0, app.NoteHistoryKeepSourceExplicit)
+	testApp.Config().App.SoftDeleteRetentionTime = "90d"
+	setupNoteKeepConfigFile(t, testApp, "app:\n  note-history-keep-versions: 0\n")
+
+	res := updateNoteKeep(t, handler, `{"noteHistoryKeepVersions":300}`)
+
+	assert.Equal(t, float64(code.Success.Code()), res["code"])
+	data := res["data"].(map[string]any)
+	assert.Equal(t, []string{"noteHistoryKeepVersions"}, stringsOf(data["restartRequired"]))
+	assert.Equal(t, []string{"note_history_versions", "recycle_bin_items"}, stringsOf(data["retentionImpacts"]))
+	assert.EqualValues(t, 300, data["noteHistoryKeepVersions"])
+
+	// The running policy does not change until a restart
+	// 重启前执行中的政策不会改变
+	keep, _ := testApp.NoteHistoryKeep()
+	assert.Equal(t, 0, keep)
+}
+
+func TestAdminControlHandler_UpdateConfig_NoteHistoryKeepUnlimitedToFiniteWithoutRecycleRetention(t *testing.T) {
+	handler, testApp, _ := newTestAdminHandler()
+	testApp.SetNoteHistoryKeepForTest(0, app.NoteHistoryKeepSourceExplicit)
+	testApp.Config().App.SoftDeleteRetentionTime = "0"
+	setupNoteKeepConfigFile(t, testApp, "app:\n  note-history-keep-versions: 0\n")
+
+	data := updateNoteKeep(t, handler, `{"noteHistoryKeepVersions":300}`)["data"].(map[string]any)
+
+	assert.Equal(t, []string{"note_history_versions"}, stringsOf(data["retentionImpacts"]))
+}
+
+func TestAdminControlHandler_UpdateConfig_NoteHistoryKeepFiniteToUnlimitedListsNoImpacts(t *testing.T) {
+	handler, testApp, _ := newTestAdminHandler()
+	testApp.SetNoteHistoryKeepForTest(300, app.NoteHistoryKeepSourceExplicit)
+	testApp.Config().App.SoftDeleteRetentionTime = "90d"
+	setupNoteKeepConfigFile(t, testApp, "app:\n  note-history-keep-versions: 300\n")
+
+	data := updateNoteKeep(t, handler, `{"noteHistoryKeepVersions":0}`)["data"].(map[string]any)
+
+	assert.Equal(t, []string{"noteHistoryKeepVersions"}, stringsOf(data["restartRequired"]))
+	assert.NotContains(t, data, "retentionImpacts")
+}
+
+func TestAdminControlHandler_UpdateConfig_NoteHistoryKeepLoweringFiniteListsOnlyVersions(t *testing.T) {
+	handler, testApp, _ := newTestAdminHandler()
+	testApp.SetNoteHistoryKeepForTest(300, app.NoteHistoryKeepSourceExplicit)
+	testApp.Config().App.SoftDeleteRetentionTime = "90d"
+	setupNoteKeepConfigFile(t, testApp, "app:\n  note-history-keep-versions: 300\n")
+
+	data := updateNoteKeep(t, handler, `{"noteHistoryKeepVersions":200}`)["data"].(map[string]any)
+
+	assert.Equal(t, []string{"note_history_versions"}, stringsOf(data["retentionImpacts"]))
+}
+
+func TestAdminControlHandler_UpdateConfig_NoteHistoryKeepRaisingFiniteListsNoImpacts(t *testing.T) {
+	handler, testApp, _ := newTestAdminHandler()
+	testApp.SetNoteHistoryKeepForTest(300, app.NoteHistoryKeepSourceExplicit)
+	setupNoteKeepConfigFile(t, testApp, "app:\n  note-history-keep-versions: 300\n")
+
+	data := updateNoteKeep(t, handler, `{"noteHistoryKeepVersions":500}`)["data"].(map[string]any)
+
+	assert.Equal(t, []string{"noteHistoryKeepVersions"}, stringsOf(data["restartRequired"]))
+	assert.NotContains(t, data, "retentionImpacts")
+}
+
+func TestAdminControlHandler_GetConfig_NoteHistoryKeepInheritedAndExplicit(t *testing.T) {
+	handler, testApp, _ := newTestAdminHandler()
+	legacy := 300
+	testApp.Config().App.HistoryKeepVersions = &legacy
+
+	c, w := newAdminTestContext("GET", "/api/admin/config", "", 1)
+	handler.GetConfig(c)
+	data := decodeRes(t, w)["data"].(map[string]any)
+	assert.EqualValues(t, 300, data["noteHistoryKeepVersions"])
+	assert.Equal(t, "inherited", data["noteHistoryKeepVersionsSource"])
+	assert.EqualValues(t, 300, data["historyKeepVersions"])
+
+	zero := 0
+	testApp.Config().App.NoteHistoryKeepVersions = &zero
+	c, w = newAdminTestContext("GET", "/api/admin/config", "", 1)
+	handler.GetConfig(c)
+	data = decodeRes(t, w)["data"].(map[string]any)
+	assert.EqualValues(t, 0, data["noteHistoryKeepVersions"])
+	assert.Equal(t, "explicit", data["noteHistoryKeepVersionsSource"])
+	assert.EqualValues(t, 300, data["historyKeepVersions"], "system file history setting stays independent")
 }

@@ -89,9 +89,16 @@ app:
   # 同步日志保留时长。例如: 30d, 7d。
   # Retention duration for sync logs. e.g., 30d, 7d.
   sync-log-retention-time: "30d"
-  # 历史记录保留的最大版本数
-  # Maximum number of history versions to keep
+  # 系统文件历程保留的最大版本数；未设置 note-history-keep-versions 时，笔记历史也沿用此值
+  # Maximum number of system file history versions to keep; note history also falls back to this value
+  # when note-history-keep-versions is not set
   history-keep-versions: 100
+  # 笔记历史保留策略（需重启生效）。0 = 无限保留；N（N >= 100）= 最多保留 N 个版本。
+  # 无限模式下回收桶中的笔记与附件不会被自动清理。未设置时沿用 history-keep-versions。
+  # Note history retention (takes effect after restart). 0 = keep unlimited; N (N >= 100) = keep at most N versions.
+  # In unlimited mode, notes and attachments in the recycle bin are not cleaned up automatically.
+  # Falls back to history-keep-versions when not set.
+  # note-history-keep-versions: 0
   # 历史记录保存延迟。支持格式: 10s, 1m。
   # delay for saving history records. Supports: 10s, 1m.
   history-save-delay: "10s"

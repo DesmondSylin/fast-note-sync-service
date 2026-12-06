@@ -24,7 +24,9 @@ type AdminConfig struct {
 	FileChunkSize           *string `json:"fileChunkSize,omitempty" form:"fileChunkSize"`                     // File chunk size // 文件分块大小
 	SoftDeleteRetentionTime *string `json:"softDeleteRetentionTime,omitempty" form:"softDeleteRetentionTime"` // Soft delete retention time // 软删除保留时间
 	UploadSessionTimeout    *string `json:"uploadSessionTimeout,omitempty" form:"uploadSessionTimeout"`       // Upload session timeout // 上传会话超时时间
-	HistoryKeepVersions     *int    `json:"historyKeepVersions,omitempty" form:"historyKeepVersions"`         // History versions to keep // 历史版本保留数
+	HistoryKeepVersions     *int    `json:"historyKeepVersions,omitempty" form:"historyKeepVersions"`         // System file history versions to keep (note history falls back to it when noteHistoryKeepVersions is unset) // 系统文件历程保留版本数（未设置 noteHistoryKeepVersions 时，笔记历史也沿用它）
+	NoteHistoryKeepVersions *int    `json:"noteHistoryKeepVersions,omitempty" form:"noteHistoryKeepVersions"` // Note history retention: 0 = unlimited, N >= 100 = at most N versions; takes effect after restart // 笔记历史保留策略：0 = 无限保留，N >= 100 = 最多保留 N 个版本；重启后生效
+	NoteHistoryKeepVersionsSource string `json:"noteHistoryKeepVersionsSource,omitempty" form:"-"`              // Read-only: "explicit" (set in config) or "inherited" (falls back to historyKeepVersions) // 只读："explicit"（设置文件明确设定）或 "inherited"（沿用 historyKeepVersions）
 	HistorySaveDelay        *string `json:"historySaveDelay,omitempty" form:"historySaveDelay"`               // History save delay // 历史保存延迟
 	DefaultAPIFolder        *string `json:"defaultApiFolder,omitempty" form:"defaultApiFolder"`               // Default API folder // 默认 API 目录
 	AdminUID                *int    `json:"adminUid,omitempty" form:"adminUid"`                               // Admin UID // 管理员 UID
@@ -63,6 +65,23 @@ type AdminConfig struct {
 	PipelineWindowDown            *int               `json:"pipelineWindowDown,omitempty" form:"pipelineWindowDown"`                       // Download pipeline window size for pv>=2 connections; 0 = stop-and-wait // pv>=2 连接的下行流水线窗口大小；0 = stop-and-wait
 	GitName                       *string            `json:"gitName,omitempty" form:"gitName"`                                             // Git author name // Git 提交的作者名称
 	GitEmail                      *string            `json:"gitEmail,omitempty" form:"gitEmail"`                                           // Git author email // Git 提交的作者邮箱
+}
+
+// Restart-required keys and retention impact categories returned by the admin config update.
+// 管理设置更新回应中的「需重启」键与保留影响类别。
+const (
+	AdminRestartKeyNoteHistoryKeepVersions = "noteHistoryKeepVersions"
+	AdminImpactNoteHistoryVersions         = "note_history_versions"
+	AdminImpactRecycleBinItems             = "recycle_bin_items"
+)
+
+// AdminConfigUpdateResult admin config update response: the submitted params plus restart and retention
+// impact hints. The embedded AdminConfig is flattened into the same JSON object.
+// AdminConfigUpdateResult 管理设置更新的回应：提交的参数，加上需重启与保留影响提示。内嵌的 AdminConfig 会展平在同一个 JSON 对象。
+type AdminConfigUpdateResult struct {
+	*AdminConfig
+	RestartRequired  []string `json:"restartRequired,omitempty"`  // Keys that only take effect after a restart // 重启后才生效的设置键
+	RetentionImpacts []string `json:"retentionImpacts,omitempty"` // Data categories that may be permanently deleted once the change takes effect // 变更生效后可能被永久删除的数据类别
 }
 
 // AdminUserDatabaseConfig User database configuration structure

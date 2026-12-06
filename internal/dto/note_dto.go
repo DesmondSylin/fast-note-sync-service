@@ -210,6 +210,26 @@ type NoteHistoryListRequest struct {
 	IsRecycle bool   `json:"isRecycle" form:"isRecycle" example:"false"`              // Is in recycle bin // 是否在回收站
 }
 
+// NoteHistoryCursorRequest Note history cursor list request parameters
+// NoteHistoryCursorRequest 笔记历史 cursor 分页列表请求参数
+type NoteHistoryCursorRequest struct {
+	Vault     string `json:"vault" form:"vault" binding:"required" example:"MyVault"` // Vault name // 保险库名称
+	Path      string `json:"path" form:"path" binding:"required" example:"ReadMe.md"` // Note path // 笔记路径
+	PathHash  string `json:"pathHash" form:"pathHash" example:"hash123"`              // Path hash // 路径哈希
+	IsRecycle bool   `json:"isRecycle" form:"isRecycle" example:"false"`              // Is in recycle bin // 是否在回收站
+	Limit     int    `json:"limit" form:"limit" example:"20"`                         // Batch size, default 20, max 100 // 每批笔数，默认 20，上限 100
+	Cursor    string `json:"cursor" form:"cursor" example:"45_901"`                   // Opaque cursor from the previous batch; empty for the first batch // 上一批回传的 cursor（不透明字串）；首批留空
+	Before    int64  `json:"before" form:"before" example:"1793577600000"`            // Only versions created before this time (ms epoch, exclusive); 0 = no bound // 只列出建立时间早于此时间的版本（毫秒 epoch，不含）；0 = 不限
+}
+
+// NoteHistoryCursorResult Note history cursor list response data
+// NoteHistoryCursorResult 笔记历史 cursor 分页列表回应数据
+type NoteHistoryCursorResult struct {
+	List       []*NoteHistoryNoContentDTO `json:"list"`       // Versions of this batch, newest first // 本批版本，由新到旧
+	HasMore    bool                       `json:"hasMore"`    // Whether older versions exist // 是否还有更旧的版本
+	NextCursor string                     `json:"nextCursor"` // Cursor for the next batch; empty when hasMore is false // 下一批的 cursor；hasMore 为 false 时为空字串
+}
+
 // NoteHistoryRestoreRequest Request parameters for restoring a historical version
 // NoteHistoryRestoreRequest 历史版本恢复请求参数
 type NoteHistoryRestoreRequest struct {

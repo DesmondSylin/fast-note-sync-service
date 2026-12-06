@@ -67,13 +67,16 @@ type FileService interface {
 	// CountSizeSum 统计 vault 中文件总数与总大小
 	CountSizeSum(ctx context.Context, vaultID int64, uid int64) error
 
-	// Cleanup cleans up expired soft-deleted files
-	// Cleanup 清理过期的软删除文件
+	// Cleanup cleans up expired soft-deleted files of a single user. It does NOT apply the unlimited-mode
+	// recycle bin protection (everything expired is removed); the periodic task uses CleanupByTime.
+	// Cleanup 清理单一用户过期的软删除文件。不套用无限模式的回收桶保护（过期的一律删除）；定期清理任务使用 CleanupByTime。
 	Cleanup(ctx context.Context, uid int64) error
 
-	// CleanupByTime cleans up expired soft-deleted files for all users by cutoff time
-	// CleanupByTime 按截止时间清理所有用户的过期软删除文件
-	CleanupByTime(ctx context.Context, cutoffTime int64) error
+	// CleanupByTime cleans up expired soft-deleted files for all users by cutoff time.
+	// protectRecycle keeps files still in the recycle bin (Rename = 0) and only removes tombstones.
+	// CleanupByTime 按截止时间清理所有用户的过期软删除文件。
+	// protectRecycle 为 true 时保留仍在回收桶中（Rename = 0）的文件，只清除墓碑。
+	CleanupByTime(ctx context.Context, cutoffTime int64, protectRecycle bool) error
 
 	// ResolveEmbedLinks resolves local file links in note content
 	// ResolveEmbedLinks 解析笔记内容中的本地文件链接
@@ -588,13 +591,13 @@ func (s *fileService) Cleanup(ctx context.Context, uid int64) error {
 	}
 
 	cutoffTime := time.Now().Add(-retentionDuration).UnixMilli()
-	return s.fileRepo.DeletePhysicalByTime(ctx, cutoffTime, uid)
+	return s.fileRepo.DeletePhysicalByTime(ctx, cutoffTime, uid, false)
 }
 
 // CleanupByTime cleans up expired soft-deleted files for all users by cutoff time
 // CleanupByTime 按截止时间清理所有用户的过期软删除文件
-func (s *fileService) CleanupByTime(ctx context.Context, cutoffTime int64) error {
-	return s.fileRepo.DeletePhysicalByTimeAll(ctx, cutoffTime)
+func (s *fileService) CleanupByTime(ctx context.Context, cutoffTime int64, protectRecycle bool) error {
+	return s.fileRepo.DeletePhysicalByTimeAll(ctx, cutoffTime, protectRecycle)
 }
 
 // GetContent retrieves raw content of note or attachment file

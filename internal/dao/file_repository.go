@@ -404,18 +404,31 @@ func (r *fileRepository) Delete(ctx context.Context, id, uid int64) error {
 	})
 }
 
-// DeletePhysicalByTime physically deletes files marked as deleted by time
-// DeletePhysicalByTime 根据时间物理删除已标记删除的文件
-func (r *fileRepository) DeletePhysicalByTime(ctx context.Context, timestamp, uid int64) error {
+// DeletePhysicalByTime physically deletes files marked as deleted by time.
+// When protectRecycle is true only tombstones (Rename != 0) are deleted, files still in the recycle bin
+// (Rename = 0) are kept.
+// DeletePhysicalByTime 根据时间物理删除已标记删除的文件。
+// protectRecycle 为 true 时只删除墓碑（Rename != 0），保留仍在回收桶中（Rename = 0）的文件。
+func (r *fileRepository) DeletePhysicalByTime(ctx context.Context, timestamp, uid int64, protectRecycle bool) error {
 	return r.dao.ExecuteWrite(ctx, uid, r, func(db *gorm.DB) error {
 		u := r.file(uid).File
 
+		// buildQuery adds the recycle protection to the expired-deleted filter
+		// buildQuery 在「已过期且已删除」的条件上加入回收桶保护
+		buildQuery := func() query.IFileDo {
+			q := u.WithContext(ctx).Where(
+				u.Action.Eq("delete"),
+				u.UpdatedTimestamp.Lt(timestamp),
+			)
+			if protectRecycle {
+				q = q.Where(u.Rename.Neq(0))
+			}
+			return q
+		}
+
 		// Find records to be deleted to remove folders in the file system
 		// 查找待删除的记录，以便删除文件系统中的文件夹
-		mList, err := u.WithContext(ctx).Where(
-			u.Action.Eq("delete"),
-			u.UpdatedTimestamp.Lt(timestamp),
-		).Find()
+		mList, err := buildQuery().Find()
 
 		if err == nil {
 			for _, m := range mList {
@@ -424,17 +437,14 @@ func (r *fileRepository) DeletePhysicalByTime(ctx context.Context, timestamp, ui
 			}
 		}
 
-		_, err = u.WithContext(ctx).Where(
-			u.Action.Eq("delete"),
-			u.UpdatedTimestamp.Lt(timestamp),
-		).Delete()
+		_, err = buildQuery().Delete()
 		return err
 	})
 }
 
 // DeletePhysicalByTimeAll physically deletes files marked as deleted for all users by time
 // DeletePhysicalByTimeAll 根据时间物理删除所有用户的已标记删除的文件
-func (r *fileRepository) DeletePhysicalByTimeAll(ctx context.Context, timestamp int64) error {
+func (r *fileRepository) DeletePhysicalByTimeAll(ctx context.Context, timestamp int64, protectRecycle bool) error {
 	// Get all user UIDs
 	// 获取所有用户 UID
 	uids, err := r.dao.GetAllUserUIDs()
@@ -445,7 +455,7 @@ func (r *fileRepository) DeletePhysicalByTimeAll(ctx context.Context, timestamp 
 	// Execute cleanup user by user
 	// 逐用户执行清理
 	for _, uid := range uids {
-		if err := r.DeletePhysicalByTime(ctx, timestamp, uid); err != nil {
+		if err := r.DeletePhysicalByTime(ctx, timestamp, uid, protectRecycle); err != nil {
 			// 记录错误但继续处理其他用户
 			continue
 		}

@@ -137,8 +137,8 @@ func (m *MockNoteService) Cleanup(ctx context.Context, uid int64) error {
 	return args.Error(0)
 }
 
-func (m *MockNoteService) CleanupByTime(ctx context.Context, cutoffTime int64) error {
-	args := m.Called(ctx, cutoffTime)
+func (m *MockNoteService) CleanupByTime(ctx context.Context, cutoffTime int64, protectRecycle bool) error {
+	args := m.Called(ctx, cutoffTime, protectRecycle)
 	return args.Error(0)
 }
 

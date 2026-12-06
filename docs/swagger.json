@@ -161,7 +161,7 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/dto.AdminConfig"
+                                            "$ref": "#/definitions/dto.AdminConfigUpdateResult"
                                         }
                                     }
                                 }
@@ -3031,6 +3031,96 @@
                 }
             }
         },
+        "/api/note/histories/cursor": {
+            "get": {
+                "security": [
+                    {
+                        "UserAuthToken": []
+                    }
+                ],
+                "description": "List history versions of a note newest first with cursor pagination and an optional creation-time upper bound. Returns metadata only (no content or diff) and no total count; `limit` defaults to 20 and is capped at 100. Pass `nextCursor` of the previous response as `cursor` to get the next batch.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Note History"
+                ],
+                "summary": "Get note history list (cursor pagination)",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "example": 1793577600000,
+                        "description": "Only versions created before this time (ms epoch, exclusive); 0 = no bound // 只列出建立时间早于此时间的版本（毫秒 epoch，不含）；0 = 不限",
+                        "name": "before",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "example": "45_901",
+                        "description": "Opaque cursor from the previous batch; empty for the first batch // 上一批回传的 cursor（不透明字串）；首批留空",
+                        "name": "cursor",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "example": false,
+                        "description": "Is in recycle bin // 是否在回收站",
+                        "name": "isRecycle",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "example": 20,
+                        "description": "Batch size, default 20, max 100 // 每批笔数，默认 20，上限 100",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "example": "ReadMe.md",
+                        "description": "Note path // 笔记路径",
+                        "name": "path",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "example": "hash123",
+                        "description": "Path hash // 路径哈希",
+                        "name": "pathHash",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "example": "MyVault",
+                        "description": "Vault name // 保险库名称",
+                        "name": "vault",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Success",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/app.Res"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.NoteHistoryCursorResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/api/note/history": {
             "get": {
                 "security": [
@@ -5460,7 +5550,7 @@
                     "type": "string"
                 },
                 "historyKeepVersions": {
-                    "description": "History versions to keep // 历史版本保留数",
+                    "description": "System file history versions to keep (note history falls back to it when noteHistoryKeepVersions is unset) // 系统文件历程保留版本数（未设置 noteHistoryKeepVersions 时，笔记历史也沿用它）",
                     "type": "integer"
                 },
                 "historySaveDelay": {
@@ -5474,6 +5564,14 @@
                 "maxPageSize": {
                     "description": "Max page size // 最大每页显示限制",
                     "type": "integer"
+                },
+                "noteHistoryKeepVersions": {
+                    "description": "Note history retention: 0 = unlimited, N \u003e= 100 = at most N versions; takes effect after restart // 笔记历史保留策略：0 = 无限保留，N \u003e= 100 = 最多保留 N 个版本；重启后生效",
+                    "type": "integer"
+                },
+                "noteHistoryKeepVersionsSource": {
+                    "description": "Read-only: \"explicit\" (set in config) or \"inherited\" (falls back to historyKeepVersions) // 只读：\"explicit\"（设置文件明确设定）或 \"inherited\"（沿用 historyKeepVersions）",
+                    "type": "string"
                 },
                 "pipelineWindowDown": {
                     "description": "Download pipeline window size for pv\u003e=2 connections; 0 = stop-and-wait // pv\u003e=2 连接的下行流水线窗口大小；0 = stop-and-wait",
@@ -5494,6 +5592,212 @@
                 "registerIsEnable": {
                     "description": "Registration enablement // 是否开启注册",
                     "type": "boolean"
+                },
+                "shareTokenExpiry": {
+                    "description": "Share token expiry // 分享 Token 有效期",
+                    "type": "string"
+                },
+                "shareTokenKey": {
+                    "description": "Share token key // 分享 Token 密钥",
+                    "type": "string"
+                },
+                "softDeleteRetentionTime": {
+                    "description": "Soft delete retention time // 软删除保留时间",
+                    "type": "string"
+                },
+                "syncLogRetentionTime": {
+                    "description": "Sync log retention time // 同步日志保留时长",
+                    "type": "string"
+                },
+                "tempPath": {
+                    "description": "Temporary file path // 临时文件路径",
+                    "type": "string"
+                },
+                "tokenExpiry": {
+                    "description": "Token expiry // Token 有效期",
+                    "type": "string"
+                },
+                "uploadSessionTimeout": {
+                    "description": "Upload session timeout // 上传会话超时时间",
+                    "type": "string"
+                },
+                "webguiLoginTokenBindIp": {
+                    "description": "WebGUI login token bind IP // WebGUI 登录 Token 是否绑定 IP",
+                    "type": "boolean"
+                },
+                "webguiLoginTokenExpiry": {
+                    "description": "WebGUI login token expiry // WebGUI 登录 Token 有效期",
+                    "type": "string"
+                },
+                "workerPoolMaxWorkers": {
+                    "description": "Worker pool max workers // 协程池最大协程数",
+                    "type": "integer"
+                },
+                "workerPoolQueueSize": {
+                    "description": "Worker pool queue size // 协程池队列大小",
+                    "type": "integer"
+                },
+                "writeQueueCapacity": {
+                    "description": "Write queue capacity // 写入队列容量",
+                    "type": "integer"
+                },
+                "writeQueueIdleTime": {
+                    "description": "Write queue idle cleanup time // 写入队列空闲清理时长",
+                    "type": "string"
+                },
+                "writeQueueTimeout": {
+                    "description": "Write queue timeout // 写入队列超时",
+                    "type": "string"
+                },
+                "wsCheckUtf8Enabled": {
+                    "description": "Whether ws check UTF-8 is enabled // WebSocket 是否开启 UTF-8 校验",
+                    "type": "boolean"
+                },
+                "wsCompressionEnabled": {
+                    "description": "Whether ws compression is enabled // WebSocket 是否开启压缩",
+                    "type": "boolean"
+                },
+                "wsCompressionLevel": {
+                    "description": "Ws compression level // WebSocket 压缩级别",
+                    "type": "integer"
+                },
+                "wsCompressionThreshold": {
+                    "description": "Ws compression threshold // WebSocket 压缩阈值",
+                    "type": "integer"
+                },
+                "wsParallelEnabled": {
+                    "description": "Whether ws parallel is enabled // WebSocket 并行处理是否开启",
+                    "type": "boolean"
+                },
+                "wsParallelGolimit": {
+                    "description": "Ws parallel goroutine limit // WebSocket 并行协程限制",
+                    "type": "integer"
+                },
+                "wsReadMaxPayloadSize": {
+                    "description": "WebSocket max read payload // WebSocket 最大读取负载",
+                    "type": "string"
+                },
+                "wsWriteMaxPayloadSize": {
+                    "description": "WebSocket max write payload // WebSocket 最大写入负载",
+                    "type": "string"
+                }
+            }
+        },
+        "dto.AdminConfigUpdateResult": {
+            "type": "object",
+            "properties": {
+                "adminUid": {
+                    "description": "Admin UID // 管理员 UID",
+                    "type": "integer"
+                },
+                "authTokenKey": {
+                    "description": "Auth token key // 认证 Token 密钥",
+                    "type": "string"
+                },
+                "customResponseHeaders": {
+                    "description": "Custom HTTP response headers // 自定义 HTTP 响应头",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "defaultApiFolder": {
+                    "description": "Default API folder // 默认 API 目录",
+                    "type": "string"
+                },
+                "defaultContextTimeout": {
+                    "description": "Default context timeout // 默认上下文超时",
+                    "type": "integer"
+                },
+                "defaultPageSize": {
+                    "description": "Default page size // 默认每页显示数",
+                    "type": "integer"
+                },
+                "downloadSessionTimeout": {
+                    "description": "Download session timeout // 下载分片超时",
+                    "type": "string"
+                },
+                "fileChunkSize": {
+                    "description": "File chunk size // 文件分块大小",
+                    "type": "string"
+                },
+                "fontSet": {
+                    "description": "Font set // 字体设置",
+                    "type": "string"
+                },
+                "ftsBleveEnabled": {
+                    "description": "Whether Bleve FTS is enabled // 是否启用 Bleve 全文搜索",
+                    "type": "boolean"
+                },
+                "ftsBleveStoreRaw": {
+                    "description": "Whether Bleve stores raw content // Bleve 全文搜索是否存储原始文本",
+                    "type": "boolean"
+                },
+                "gitEmail": {
+                    "description": "Git author email // Git 提交的作者邮箱",
+                    "type": "string"
+                },
+                "gitName": {
+                    "description": "Git author name // Git 提交的作者名称",
+                    "type": "string"
+                },
+                "historyKeepVersions": {
+                    "description": "System file history versions to keep (note history falls back to it when noteHistoryKeepVersions is unset) // 系统文件历程保留版本数（未设置 noteHistoryKeepVersions 时，笔记历史也沿用它）",
+                    "type": "integer"
+                },
+                "historySaveDelay": {
+                    "description": "History save delay // 历史保存延迟",
+                    "type": "string"
+                },
+                "isReturnSussess": {
+                    "description": "Whether to return success detail // 是否返回成功详情",
+                    "type": "boolean"
+                },
+                "maxPageSize": {
+                    "description": "Max page size // 最大每页显示限制",
+                    "type": "integer"
+                },
+                "noteHistoryKeepVersions": {
+                    "description": "Note history retention: 0 = unlimited, N \u003e= 100 = at most N versions; takes effect after restart // 笔记历史保留策略：0 = 无限保留，N \u003e= 100 = 最多保留 N 个版本；重启后生效",
+                    "type": "integer"
+                },
+                "noteHistoryKeepVersionsSource": {
+                    "description": "Read-only: \"explicit\" (set in config) or \"inherited\" (falls back to historyKeepVersions) // 只读：\"explicit\"（设置文件明确设定）或 \"inherited\"（沿用 historyKeepVersions）",
+                    "type": "string"
+                },
+                "pipelineWindowDown": {
+                    "description": "Download pipeline window size for pv\u003e=2 connections; 0 = stop-and-wait // pv\u003e=2 连接的下行流水线窗口大小；0 = stop-and-wait",
+                    "type": "integer"
+                },
+                "pipelineWindowUp": {
+                    "description": "Upload pipeline window size for pv\u003e=2 connections; 0 = stop-and-wait // pv\u003e=2 连接的上行流水线窗口大小；0 = stop-and-wait",
+                    "type": "integer"
+                },
+                "pullReleaseChannel": {
+                    "description": "Update version channel: stable | beta // 更新版本通道：stable | beta",
+                    "type": "string"
+                },
+                "pullSource": {
+                    "description": "Data pull source: auto | github | cnb // 数据拉取源：auto | github | cnb",
+                    "type": "string"
+                },
+                "registerIsEnable": {
+                    "description": "Registration enablement // 是否开启注册",
+                    "type": "boolean"
+                },
+                "restartRequired": {
+                    "description": "Keys that only take effect after a restart // 重启后才生效的设置键",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "retentionImpacts": {
+                    "description": "Data categories that may be permanently deleted once the change takes effect // 变更生效后可能被永久删除的数据类别",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "shareTokenExpiry": {
                     "description": "Share token expiry // 分享 Token 有效期",
@@ -6716,6 +7020,26 @@
                 }
             }
         },
+        "dto.NoteHistoryCursorResult": {
+            "type": "object",
+            "properties": {
+                "hasMore": {
+                    "description": "Whether older versions exist // 是否还有更旧的版本",
+                    "type": "boolean"
+                },
+                "list": {
+                    "description": "Versions of this batch, newest first // 本批版本，由新到旧",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.NoteHistoryNoContentDTO"
+                    }
+                },
+                "nextCursor": {
+                    "description": "Cursor for the next batch; empty when hasMore is false // 下一批的 cursor；hasMore 为 false 时为空字串",
+                    "type": "string"
+                }
+            }
+        },
         "dto.NoteHistoryDTO": {
             "type": "object",
             "properties": {
@@ -6749,6 +7073,47 @@
                     "items": {
                         "type": "object"
                     }
+                },
+                "id": {
+                    "description": "History entry ID // 历史项 ID",
+                    "type": "integer"
+                },
+                "noteId": {
+                    "description": "Associated note ID // 笔记 ID",
+                    "type": "integer"
+                },
+                "path": {
+                    "description": "Note path at that time // 当时的笔记路径",
+                    "type": "string"
+                },
+                "vaultId": {
+                    "description": "Associated vault ID // 保险库 ID",
+                    "type": "integer"
+                },
+                "version": {
+                    "description": "Historical version number // 历史版本号",
+                    "type": "integer"
+                }
+            }
+        },
+        "dto.NoteHistoryNoContentDTO": {
+            "type": "object",
+            "properties": {
+                "clientName": {
+                    "description": "Client that made changes // 产生变更的客户端",
+                    "type": "string"
+                },
+                "clientType": {
+                    "description": "Client type // 客户端类型",
+                    "type": "string"
+                },
+                "clientVersion": {
+                    "description": "Client version // 客户端版本",
+                    "type": "string"
+                },
+                "createdAt": {
+                    "description": "Creation time of this version // 此版本的创建时间",
+                    "type": "string"
                 },
                 "id": {
                     "description": "History entry ID // 历史项 ID",
@@ -6853,6 +7218,11 @@
                     "description": "Creation timestamp // 创建时间戳",
                     "type": "integer",
                     "example": 1700000000
+                },
+                "isConflictResolved": {
+                    "description": "Marks if conflict is resolved manually // 标记是否为手动解决冲突",
+                    "type": "boolean",
+                    "example": false
                 },
                 "mtime": {
                     "description": "Modification timestamp // 修改时间戳",

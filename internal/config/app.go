@@ -32,9 +32,20 @@ type AppSettings struct {
 	// SyncLogRetentionTime retention time for sync logs
 	// SyncLogRetentionTime 同步日志保留时间
 	SyncLogRetentionTime string `yaml:"sync-log-retention-time" default:"30d"`
-	// HistoryKeepVersions number of historical versions to keep, default 100; yaml 显式 0 = 无限保留不清理，nil 才用默认 100
-	// HistoryKeepVersions 历史记录保留版本数，默认 100；yaml 显式 0 = 无限保留不清理，nil 才用默认 100
+	// HistoryKeepVersions number of system file history versions to keep, default 100; yaml explicit 0 = keep
+	// unlimited, nil falls back to the default 100. It only applies to system file history; note history
+	// reads NoteHistoryKeepVersions and falls back to this value only when that one is unset.
+	// HistoryKeepVersions 系统文件历程保留版本数，默认 100；yaml 显式 0 = 无限保留不清理，nil 才用默认 100。
+	// 它只作用于系统文件历程；笔记历史读取 NoteHistoryKeepVersions，仅在后者未设置时才沿用此值。
 	HistoryKeepVersions *int `yaml:"history-keep-versions" default:"100"`
+	// NoteHistoryKeepVersions note history retention: 0 = unlimited, N >= 100 = at most N versions.
+	// Deliberately has NO default tag: defaults.Set fills nil pointers, which would make "unset" indistinguishable
+	// from an explicit value. nil means "inherit HistoryKeepVersions" (resolved once at startup), and omitempty
+	// keeps Save() from writing a null key (an explicit 0 is a non-nil pointer and is still written).
+	// NoteHistoryKeepVersions 笔记历史保留策略：0 = 无限保留，N >= 100 = 最多保留 N 个版本。
+	// 刻意不加 default tag：defaults.Set 会把 nil 指针填成默认值，之后就分不出「未设置」。
+	// nil 表示沿用 HistoryKeepVersions（启动时解析一次）；omitempty 让 Save() 不会写出 null（显式 0 是非 nil 指针，仍会写出）。
+	NoteHistoryKeepVersions *int `yaml:"note-history-keep-versions,omitempty"`
 	// HistorySaveDelay historical record save delay time, supports format: 10s (seconds), 1m (minutes), default 10s
 	// HistorySaveDelay历史记录保存延迟时间，支持格式：10s（秒）、1m（分钟），默认 10s
 	HistorySaveDelay string `yaml:"history-save-delay" default:"10s"`

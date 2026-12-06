@@ -19,6 +19,7 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"go.uber.org/zap"
+	"gorm.io/gen"
 	"gorm.io/gorm"
 )
 
@@ -587,60 +588,97 @@ func (r *noteRepository) Delete(ctx context.Context, id, vaultID, uid int64) err
 	})
 }
 
-// DeletePhysicalByTime physically deletes notes marked as deleted by time
-// DeletePhysicalByTime 根据时间物理删除已标记删除的笔记
-func (r *noteRepository) DeletePhysicalByTime(ctx context.Context, timestamp, uid int64) error {
-	return r.dao.ExecuteWrite(ctx, uid, r, func(db *gorm.DB) error {
-		u := r.note(uid).Note
+// noteDeleteBatchSize bounds the number of IDs per SQL statement, staying well under SQLite's
+// bound-variable limit.
+// noteDeleteBatchSize 限制单条 SQL 的 ID 数量，远低于 SQLite 的绑定变量上限。
+const noteDeleteBatchSize = 500
 
-		// 先找到要删除的 ID
-		list, _ := u.WithContext(ctx).Where(
-			u.Action.Eq("delete"),
-			u.UpdatedTimestamp.Lt(timestamp),
-		).Select(u.ID, u.VaultID).Find()
+// ListExpiredIDs lists IDs of deleted notes whose UpdatedTimestamp is older than the cutoff.
+// When protectRecycle is true, notes still in the recycle bin (Rename = 0) are excluded.
+// ListExpiredIDs 列出 UpdatedTimestamp 早于截止时间的已删除笔记 ID。
+// protectRecycle 为 true 时排除仍在回收桶中（Rename = 0）的笔记。
+func (r *noteRepository) ListExpiredIDs(ctx context.Context, timestamp int64, protectRecycle bool, uid int64) ([]int64, error) {
+	u := r.note(uid).Note
+	q := u.WithContext(ctx).Where(
+		u.Action.Eq(string(domain.NoteActionDelete)),
+		u.UpdatedTimestamp.Lt(timestamp),
+	)
+	if protectRecycle {
+		q = q.Where(u.Rename.Neq(0))
+	}
+	rows, err := q.Select(u.ID).Find()
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	return ids, nil
+}
 
-		for _, m := range list {
-			r.deleteFTS(m.ID, m.VaultID, uid)
-		}
+// DeletePhysicalByIDs physically deletes the given deleted notes (FTS index, rows and content folders).
+// Only rows still marked as deleted are touched, so a note restored in the meantime is left alone.
+// DeletePhysicalByIDs 物理删除指定的已删除笔记（FTS 索引、资料列与内容目录）。
+// 只处理仍标记为删除的记录，期间被还原的笔记不受影响。
+func (r *noteRepository) DeletePhysicalByIDs(ctx context.Context, ids []int64, uid int64) error {
+	for start := 0; start < len(ids); start += noteDeleteBatchSize {
+		chunk := ids[start:min(start+noteDeleteBatchSize, len(ids))]
 
-		_, err := u.WithContext(ctx).Where(
-			u.Action.Eq("delete"),
-			u.UpdatedTimestamp.Lt(timestamp),
-		).Delete()
+		err := r.dao.ExecuteWrite(ctx, uid, r, func(db *gorm.DB) error {
+			u := r.note(uid).Note
+			cond := []gen.Condition{u.ID.In(chunk...), u.Action.Eq(string(domain.NoteActionDelete))}
 
-		if err == nil {
+			list, err := u.WithContext(ctx).Where(cond...).Select(u.ID, u.VaultID).Find()
+			if err != nil {
+				return err
+			}
+
+			// Clean the FTS index before the row disappears
+			// 在资料列消失之前清理全文检索索引
+			for _, m := range list {
+				r.deleteFTS(m.ID, m.VaultID, uid)
+			}
+
+			if _, err := u.WithContext(ctx).Where(cond...).Delete(); err != nil {
+				return err
+			}
+
 			for _, m := range list {
 				folder := r.dao.GetNoteFolderPath(uid, m.ID)
 				_ = r.dao.RemoveContentFolder(folder)
 			}
-		}
-		return err
-	})
-}
-
-// DeletePhysicalByTimeAll physically deletes notes marked as deleted for all users by time
-// DeletePhysicalByTimeAll 根据时间物理删除所有用户的已标记删除的笔记
-func (r *noteRepository) DeletePhysicalByTimeAll(ctx context.Context, timestamp int64) error {
-	// Get all user UIDs
-	// 获取所有用户 UID
-	uids, err := r.dao.GetAllUserUIDs()
-	if err != nil {
-		return err
-	}
-
-	// Execute cleanup user by user
-	// 逐用户执行清理
-	for i, uid := range uids {
-		// 增加错峰延迟，避免瞬间触发大量写事务
-		if i > 0 {
-			time.Sleep(500 * time.Millisecond)
-		}
-		if err := r.DeletePhysicalByTime(ctx, timestamp, uid); err != nil {
-			// 记录错误但继续处理其他用户
-			continue
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// ListRecycleIDs lists IDs of notes in the recycle bin (Action = delete, Rename = 0) of a vault.
+// A non-empty pathHash restricts the result to that path.
+// ListRecycleIDs 列出仓库回收桶内（Action = delete 且 Rename = 0）的笔记 ID；pathHash 非空时只查该路径。
+func (r *noteRepository) ListRecycleIDs(ctx context.Context, pathHash string, vaultID, uid int64) ([]int64, error) {
+	u := r.note(uid).Note
+	q := u.WithContext(ctx).Where(
+		u.VaultID.Eq(vaultID),
+		u.Action.Eq(string(domain.NoteActionDelete)),
+		u.Rename.Eq(0),
+	)
+	if pathHash != "" {
+		q = q.Where(u.PathHash.Eq(pathHash))
+	}
+	rows, err := q.Select(u.ID).Find()
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	return ids, nil
 }
 
 // List retrieves note list by page
@@ -1104,20 +1142,34 @@ func (r *noteRepository) CountByFIDs(ctx context.Context, fids []int64, vaultID,
 	return result, nil
 }
 
-// RecycleClear 清理回收站
-func (r *noteRepository) RecycleClear(ctx context.Context, path, pathHash string, vaultID, uid int64) error {
+// RecycleClear permanently deletes the given recycle bin notes: it marks them as Rename = 2 tombstones and
+// bumps UpdatedTimestamp so the deletion syncs. Only rows still in the recycle bin are touched.
+// RecycleClear 永久删除指定的回收桶笔记：标记为 Rename = 2 的墓碑并更新 UpdatedTimestamp 以便同步删除。
+// 只处理仍在回收桶中的记录。
+func (r *noteRepository) RecycleClear(ctx context.Context, ids []int64, vaultID, uid int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	return r.dao.ExecuteWrite(ctx, uid, r, func(db *gorm.DB) error {
 		u := r.note(uid).Note
-		q := u.WithContext(ctx).Where(u.VaultID.Eq(vaultID), u.Action.Eq(string(domain.NoteActionDelete)), u.Rename.Eq(0))
-		if pathHash != "" {
-			q = q.Where(u.PathHash.Eq(pathHash))
+		now := timex.Now()
+		for start := 0; start < len(ids); start += noteDeleteBatchSize {
+			chunk := ids[start:min(start+noteDeleteBatchSize, len(ids))]
+			_, err := u.WithContext(ctx).Where(
+				u.ID.In(chunk...),
+				u.VaultID.Eq(vaultID),
+				u.Action.Eq(string(domain.NoteActionDelete)),
+				u.Rename.Eq(0),
+			).UpdateSimple(
+				u.Rename.Value(2),
+				u.UpdatedTimestamp.Value(now.UnixMilli()),
+				u.UpdatedAt.Value(now),
+			)
+			if err != nil {
+				return err
+			}
 		}
-		_, err := q.UpdateSimple(
-			u.Rename.Value(2),
-			u.UpdatedTimestamp.Value(timex.Now().UnixMilli()),
-			u.UpdatedAt.Value(timex.Now()),
-		)
-		return err
+		return nil
 	})
 }
 

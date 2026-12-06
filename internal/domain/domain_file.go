@@ -87,10 +87,12 @@ type FileRepository interface {
 	Delete(ctx context.Context, id, uid int64) error
 
 	// DeletePhysicalByTime 根据时间物理删除已标记删除的文件
-	DeletePhysicalByTime(ctx context.Context, timestamp, uid int64) error
+	// protectRecycle 为 true 时只删除墓碑（Rename != 0），保留仍在回收桶中（Rename = 0）的文件
+	DeletePhysicalByTime(ctx context.Context, timestamp, uid int64, protectRecycle bool) error
 
 	// DeletePhysicalByTimeAll 根据时间物理删除所有用户的已标记删除的文件
-	DeletePhysicalByTimeAll(ctx context.Context, timestamp int64) error
+	// protectRecycle 的语意同 DeletePhysicalByTime
+	DeletePhysicalByTimeAll(ctx context.Context, timestamp int64, protectRecycle bool) error
 
 	// List 分页获取文件列表
 	List(ctx context.Context, vaultID int64, page, pageSize int, uid int64, keyword string, isRecycle bool, sortBy string, sortOrder string) ([]*File, error)

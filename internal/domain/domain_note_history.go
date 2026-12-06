@@ -58,4 +58,14 @@ type NoteHistoryRepository interface {
 
 	// DeleteByVaultID 删除仓库下的所有历史记录（包含物理目录）
 	DeleteByVaultID(ctx context.Context, vaultID, uid int64) error
+
+	// ListMetaByNoteIDCursor 以 cursor 分页列出笔记的历史版本 metadata，不读取内容文件（DiffPatch／Content 为空）。
+	// 排序为 version DESC, id DESC；cursorVersion > 0 时只回传比 (cursorVersion, cursorID) 更旧的版本，
+	// before > 0（毫秒 epoch）时只回传建立时间早于 before 的版本。最多回传 limit+1 笔，调用方用多出的一笔判断是否还有更旧的版本。
+	ListMetaByNoteIDCursor(ctx context.Context, noteID, cursorVersion, cursorID, before int64, limit int, uid int64) ([]*NoteHistory, error)
+
+	// DeleteByNoteIDs 删除指定笔记的所有历史记录（资料列与物理目录），分批执行。
+	// 数据库删除失败时回错（已删除的批次不回滚，重试时只会处理剩下的）；物理目录删除失败只记录警告。
+	// noteIDs 为空时不做任何事。
+	DeleteByNoteIDs(ctx context.Context, noteIDs []int64, uid int64) error
 }

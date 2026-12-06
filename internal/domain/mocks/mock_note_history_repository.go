@@ -80,6 +80,19 @@ func (m *MockNoteHistoryRepository) DeleteByVaultID(ctx context.Context, vaultID
 	return args.Error(0)
 }
 
+func (m *MockNoteHistoryRepository) ListMetaByNoteIDCursor(ctx context.Context, noteID, cursorVersion, cursorID, before int64, limit int, uid int64) ([]*domain.NoteHistory, error) {
+	args := m.Called(ctx, noteID, cursorVersion, cursorID, before, limit, uid)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]*domain.NoteHistory), args.Error(1)
+}
+
+func (m *MockNoteHistoryRepository) DeleteByNoteIDs(ctx context.Context, noteIDs []int64, uid int64) error {
+	args := m.Called(ctx, noteIDs, uid)
+	return args.Error(0)
+}
+
 // Compile-time check: MockNoteHistoryRepository must implement domain.NoteHistoryRepository.
 // 编译时检查：MockNoteHistoryRepository 必须实现 domain.NoteHistoryRepository 接口。
 var _ domain.NoteHistoryRepository = (*MockNoteHistoryRepository)(nil)

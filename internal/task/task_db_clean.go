@@ -40,8 +40,13 @@ func (t *DbCleanTask) Run(ctx context.Context) error {
 
 	var errs []error
 
+	// 无限模式（keep 为 0）保护回收桶中的笔记与附件，只清除墓碑；Obsidian 设定不受影响
+	// Unlimited mode (keep == 0) protects notes and attachments still in the recycle bin and only removes
+	// tombstones; Obsidian settings are unaffected
+	protectRecycle := t.historyKeepVersions <= 0
+
 	// 调用各 Service 的 CleanupByTime 方法
-	if err := t.app.NoteService.CleanupByTime(ctx, cutoffTime); err != nil {
+	if err := t.app.NoteService.CleanupByTime(ctx, cutoffTime, protectRecycle); err != nil {
 		errs = append(errs, err)
 		t.logger.Error("cleanup failed",
 			zap.String("task", t.Name()),
@@ -53,7 +58,7 @@ func (t *DbCleanTask) Run(ctx context.Context) error {
 			zap.String("service", "NoteService"))
 	}
 
-	if err := t.app.FileService.CleanupByTime(ctx, cutoffTime); err != nil {
+	if err := t.app.FileService.CleanupByTime(ctx, cutoffTime, protectRecycle); err != nil {
 		errs = append(errs, err)
 		t.logger.Error("cleanup failed",
 			zap.String("task", t.Name()),
@@ -77,8 +82,13 @@ func (t *DbCleanTask) Run(ctx context.Context) error {
 			zap.String("service", "SettingService"))
 	}
 
-	// 清理 NoteHistory
-	if err := t.app.NoteHistoryService.CleanupByTime(ctx, cutoffTime, t.historyKeepVersions); err != nil {
+	// 清理 NoteHistory：无限模式（keep 为 0）不依时间清理任何版本
+	// Clean up NoteHistory: unlimited mode (keep == 0) never deletes versions by time
+	if t.historyKeepVersions <= 0 {
+		t.logger.Info("cleanup skipped, note history is unlimited",
+			zap.String("task", t.Name()),
+			zap.String("service", "NoteHistoryService"))
+	} else if err := t.app.NoteHistoryService.CleanupByTime(ctx, cutoffTime, t.historyKeepVersions); err != nil {
 		errs = append(errs, err)
 		t.logger.Error("cleanup failed",
 			zap.String("task", t.Name()),
@@ -164,14 +174,10 @@ func NewDbCleanTask(appContainer *app.App) (Task, error) {
 		syncLogDuration = 30 * 24 * time.Hour // Fallback
 	}
 
-	// 获取历史记录保留版本数，未配置时默认 10；显式配置 0 表示不做版本数下限保护
-	historyKeepVersions := 10
-	if hv := appContainer.Config().App.HistoryKeepVersions; hv != nil {
-		historyKeepVersions = *hv
-	}
-	if historyKeepVersions < 0 {
-		historyKeepVersions = 10
-	}
+	// 笔记历史保留策略取自启动时解析的有效值（0 = 无限保留），与新增版本后的清理共用同一个值
+	// Note history retention comes from the value resolved at startup (0 = unlimited),
+	// shared with the per-new-version cleanup
+	historyKeepVersions, _ := appContainer.NoteHistoryKeep()
 
 	return &DbCleanTask{
 		app:                      appContainer,

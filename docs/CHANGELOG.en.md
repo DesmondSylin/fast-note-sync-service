@@ -6,6 +6,32 @@ The project adheres to [Keep a Changelog](https://keepachangelog.com/en/0.3.0/) 
 
 ---
 
+## Unreleased
+> *2026/12/05*
+
+No release version assigned yet; when released, merge the items below into the matching release tag's section. Existing versions are not backfilled.
+
+### ✨ Added
+
+- **Config**: Added a dedicated note history retention setting `note-history-keep-versions`: `0` means unlimited, any other value must be ≥ `100`. When unset it falls back to `history-keep-versions` (`100` if neither is set). It takes effect after a service restart; the admin `GET/PUT /api/admin/config` reads and writes it and returns `noteHistoryKeepVersionsSource`, `restartRequired` and `retentionImpacts` (the data categories that may be permanently deleted when retention is lowered or changed from unlimited to finite).
+- **API**: Added `GET /api/note/histories/cursor`, which lists note history with cursor pagination (newest first, metadata only, no content, no total count; `limit` defaults to 20 and is capped at 100) and supports a `before` creation-time upper bound and `isRecycle`. The existing `/api/note/histories` is unchanged.
+- **Plugin**: The note history view now uses infinite scroll and adds a date filter (shows versions on and before the chosen date); against an older server without the new API it falls back to page-number pagination automatically.
+
+### 🛠️ Fixed
+
+- **History**: Fixed periodic cleanup still deleting old versions when `history-keep-versions` was `0`; in unlimited mode no note version is deleted by count or by age any more.
+- **Cleanup**: Fixed orphaned history rows and content files left behind after a note was physically deleted: history is now deleted first and the note only afterwards, so a failure keeps the note and is retried in the next round. Orphaned history that already existed before the upgrade is not cleaned up.
+- **History**: Fixed the version removed when over the retention limit being the (N+1)th newest instead of the oldest; now exactly the single oldest version is removed per new version.
+
+### 🔄 Changed
+
+- **Permanent delete (breaking)**: Permanently deleting a note from the recycle bin, or emptying the recycle bin, now deletes its history versions immediately instead of waiting for the retention period, and they cannot be recovered. History of a permanently deleted note can no longer be viewed.
+- **Retention**: In finite mode `note-history-keep-versions` is a soft cap: a note over N versions loses only its single oldest version each time, and periodic cleanup only removes versions beyond the newest N that are also older than `soft-delete-retention-time`.
+- **Recycle bin**: With `note-history-keep-versions` set to `0`, periodic cleanup no longer purges recycle bin notes and attachments. The deletion tombstone kept after a permanent delete (it tells offline devices) still expires per `soft-delete-retention-time`, and the note's content files are only removed once the tombstone expires.
+- **Deployment**: Upgrade the service first, then the plugin; a new plugin against an old server falls back to page-number pagination.
+
+---
+
 ## v3.6.0
 > *2026/07/09*
 

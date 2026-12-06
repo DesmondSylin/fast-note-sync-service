@@ -133,6 +133,51 @@ func (h *NoteHistoryHandler) List(c *gin.Context) {
 	response.ToResponseList(code.Success, list, int(count))
 }
 
+// ListCursor retrieves note history list with cursor pagination
+// @Summary Get note history list (cursor pagination)
+// @Description List history versions of a note newest first with cursor pagination and an optional creation-time upper bound. Returns metadata only (no content or diff) and no total count; `limit` defaults to 20 and is capped at 100. Pass `nextCursor` of the previous response as `cursor` to get the next batch.
+// @Tags Note History
+// @Security UserAuthToken
+// @Produce json
+// @Param params query dto.NoteHistoryCursorRequest true "Query Parameters"
+// @Success 200 {object} pkgapp.Res{data=dto.NoteHistoryCursorResult} "Success"
+// @Router /api/note/histories/cursor [get]
+func (h *NoteHistoryHandler) ListCursor(c *gin.Context) {
+	response := pkgapp.NewResponse(c)
+	params := &dto.NoteHistoryCursorRequest{}
+
+	// Parameter binding and validation
+	// 参数绑定和验证
+	valid, errs := pkgapp.BindAndValid(c, params)
+	if !valid {
+		h.App.Logger().Error("NoteHistoryHandler.ListCursor.BindAndValid errs", zap.Error(errs))
+		response.ToResponse(code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()).WithData(errs.MapsToString()))
+		return
+	}
+
+	// Get UID
+	// 获取用户 ID
+	uid := pkgapp.GetUID(c)
+	if uid == 0 {
+		h.App.Logger().Error("NoteHistoryHandler.ListCursor err uid=0")
+		response.ToResponse(code.ErrorInvalidUserAuthToken)
+		return
+	}
+
+	// Get request context
+	// 获取请求上下文
+	ctx := c.Request.Context()
+
+	result, err := h.App.NoteHistoryService.ListCursor(ctx, uid, params)
+	if err != nil {
+		h.logError(ctx, "NoteHistoryHandler.ListCursor", err)
+		apperrors.ErrorResponse(c, err)
+		return
+	}
+
+	response.ToResponse(code.Success.WithData(result))
+}
+
 // logError records error log, including Trace ID
 // logError 记录错误日志，包含 Trace ID
 func (h *NoteHistoryHandler) logError(ctx context.Context, method string, err error) {

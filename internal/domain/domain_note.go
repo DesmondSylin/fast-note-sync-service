@@ -112,11 +112,16 @@ type NoteRepository interface {
 	// Delete 物理删除笔记
 	Delete(ctx context.Context, id, vaultID, uid int64) error
 
-	// DeletePhysicalByTime 根据时间物理删除已标记删除的笔记
-	DeletePhysicalByTime(ctx context.Context, timestamp, uid int64) error
+	// ListExpiredIDs 查询已过期的已删除笔记 ID（Action = delete 且 UpdatedTimestamp < timestamp）。
+	// protectRecycle 为 true 时排除仍在回收桶中的笔记（Rename = 0），只回传墓碑。
+	ListExpiredIDs(ctx context.Context, timestamp int64, protectRecycle bool, uid int64) ([]int64, error)
 
-	// DeletePhysicalByTimeAll 根据时间物理删除所有用户的已标记删除的笔记
-	DeletePhysicalByTimeAll(ctx context.Context, timestamp int64) error
+	// DeletePhysicalByIDs 物理删除指定 ID 的已删除笔记（FTS 索引、资料列与内容目录）。
+	// 只会删除 Action = delete 的记录，已被还原的笔记不受影响。
+	DeletePhysicalByIDs(ctx context.Context, ids []int64, uid int64) error
+
+	// ListRecycleIDs 查询仓库回收桶内（Action = delete 且 Rename = 0）的笔记 ID；pathHash 非空时只查该路径
+	ListRecycleIDs(ctx context.Context, pathHash string, vaultID, uid int64) ([]int64, error)
 
 	// List 分页获取笔记列表
 	// searchMode: path(默认), content, regex
@@ -169,8 +174,9 @@ type NoteRepository interface {
 	// ListByPathPrefix 根据路径前缀获取笔记列表
 	ListByPathPrefix(ctx context.Context, pathPrefix string, vaultID, uid int64) ([]*Note, error)
 
-	// RecycleClear 清理回收站
-	RecycleClear(ctx context.Context, path, pathHash string, vaultID, uid int64) error
+	// RecycleClear 永久删除回收桶中指定 ID 的笔记：标记为 Rename = 2 的墓碑并更新 UpdatedTimestamp。
+	// 只处理仍在回收桶中（Action = delete 且 Rename = 0）的记录。
+	RecycleClear(ctx context.Context, ids []int64, vaultID, uid int64) error
 
 	// DeleteByVaultID 物理删除仓库下的所有笔记
 	DeleteByVaultID(ctx context.Context, vaultID, uid int64) error

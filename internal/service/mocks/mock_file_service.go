@@ -96,8 +96,8 @@ func (m *MockFileService) Cleanup(ctx context.Context, uid int64) error {
 	return args.Error(0)
 }
 
-func (m *MockFileService) CleanupByTime(ctx context.Context, cutoffTime int64) error {
-	args := m.Called(ctx, cutoffTime)
+func (m *MockFileService) CleanupByTime(ctx context.Context, cutoffTime int64, protectRecycle bool) error {
+	args := m.Called(ctx, cutoffTime, protectRecycle)
 	return args.Error(0)
 }
 

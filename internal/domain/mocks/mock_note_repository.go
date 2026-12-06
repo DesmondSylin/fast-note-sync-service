@@ -118,14 +118,25 @@ func (m *MockNoteRepository) Delete(ctx context.Context, id, vaultID, uid int64)
 	return args.Error(0)
 }
 
-func (m *MockNoteRepository) DeletePhysicalByTime(ctx context.Context, timestamp, uid int64) error {
-	args := m.Called(ctx, timestamp, uid)
+func (m *MockNoteRepository) ListExpiredIDs(ctx context.Context, timestamp int64, protectRecycle bool, uid int64) ([]int64, error) {
+	args := m.Called(ctx, timestamp, protectRecycle, uid)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]int64), args.Error(1)
+}
+
+func (m *MockNoteRepository) DeletePhysicalByIDs(ctx context.Context, ids []int64, uid int64) error {
+	args := m.Called(ctx, ids, uid)
 	return args.Error(0)
 }
 
-func (m *MockNoteRepository) DeletePhysicalByTimeAll(ctx context.Context, timestamp int64) error {
-	args := m.Called(ctx, timestamp)
-	return args.Error(0)
+func (m *MockNoteRepository) ListRecycleIDs(ctx context.Context, pathHash string, vaultID, uid int64) ([]int64, error) {
+	args := m.Called(ctx, pathHash, vaultID, uid)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]int64), args.Error(1)
 }
 
 func (m *MockNoteRepository) List(ctx context.Context, vaultID int64, page, pageSize int, uid int64, keyword string, isRecycle bool, searchMode string, searchContent bool, sortBy string, sortOrder string, paths []string) ([]*domain.Note, error) {
@@ -239,8 +250,8 @@ func (m *MockNoteRepository) ListByPathPrefix(ctx context.Context, pathPrefix st
 	return args.Get(0).([]*domain.Note), args.Error(1)
 }
 
-func (m *MockNoteRepository) RecycleClear(ctx context.Context, path, pathHash string, vaultID, uid int64) error {
-	args := m.Called(path, pathHash, vaultID, uid)
+func (m *MockNoteRepository) RecycleClear(ctx context.Context, ids []int64, vaultID, uid int64) error {
+	args := m.Called(ctx, ids, vaultID, uid)
 	return args.Error(0)
 }
 
