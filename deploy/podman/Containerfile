@@ -1,0 +1,14 @@
+FROM docker.io/library/golang:1.26-bookworm AS build
+WORKDIR /src
+COPY . .
+ARG REVISION
+ARG BUILD_TIME
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/haierkeys/fast-note-sync-service/internal/app.GitTag=${REVISION} -X github.com/haierkeys/fast-note-sync-service/internal/app.BuildTime=${BUILD_TIME}" -o /out/server .
+FROM docker.io/library/debian:13-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata curl && rm -rf /var/lib/apt/lists/*
+ENV TZ=Asia/Shanghai
+WORKDIR /fast-note-sync
+COPY --from=build /out/server /usr/local/bin/server
+COPY --from=build /src/config/config.yaml /defaults/config.yaml
+EXPOSE 9000
+ENTRYPOINT ["/usr/local/bin/server", "run", "-c", "config/config.yaml"]

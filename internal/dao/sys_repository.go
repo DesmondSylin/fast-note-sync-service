@@ -71,12 +71,27 @@ func (r *systemFileRepository) GetProfile(ctx context.Context, uid, vaultID, pro
 func (r *systemFileRepository) CreateProfile(ctx context.Context, uid int64, p *domain.SysProfile) error {
 	p.CreatedAt = time.Now()
 	p.UpdatedAt = p.CreatedAt
-	return r.db(ctx, uid).Table("sys_profile").Create(p).Error
+	err := r.db(ctx, uid).Table("sys_profile").Create(p).Error
+	return r.profileNameError(ctx, uid, p.VaultID, 0, p.Name, err)
+}
+
+// Query with the database's own collation after a failed write, including races.
+// Do not expose dialect-specific UNIQUE errors to clients.
+func (r *systemFileRepository) profileNameError(ctx context.Context, uid, vaultID, exceptID int64, name string, writeErr error) error {
+	if writeErr == nil {
+		return nil
+	}
+	var count int64
+	err := r.db(ctx, uid).Table("sys_profile").Where("vault_id = ? AND name = ? AND id <> ?", vaultID, name, exceptID).Count(&count).Error
+	if err == nil && count > 0 {
+		return domain.ErrSysProfileNameExists
+	}
+	return writeErr
 }
 func (r *systemFileRepository) RenameProfile(ctx context.Context, uid, vaultID, profileID int64, name string) error {
 	result := r.db(ctx, uid).Table("sys_profile").Where("vault_id = ? AND id = ?", vaultID, profileID).Updates(map[string]any{"name": name, "updated_at": time.Now()})
 	if result.Error != nil {
-		return result.Error
+		return r.profileNameError(ctx, uid, vaultID, profileID, name, result.Error)
 	}
 	if result.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound

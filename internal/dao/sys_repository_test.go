@@ -44,8 +44,28 @@ func TestSysRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	duplicate := domain.SysProfile{VaultID: 10, Name: "desktop"}
-	if r.CreateProfile(ctx, 1, &duplicate) == nil {
-		t.Fatal("duplicate name accepted")
+	if err = r.CreateProfile(ctx, 1, &duplicate); !errors.Is(err, domain.ErrSysProfileNameExists) {
+		t.Fatal("expected stable duplicate-name error", err)
+	}
+	second := domain.SysProfile{VaultID: 10, Name: "second"}
+	if err = r.CreateProfile(ctx, 1, &second); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.RenameProfile(ctx, 1, 10, second.ID, "desktop"); !errors.Is(err, domain.ErrSysProfileNameExists) {
+		t.Fatal("rename duplicate", err)
+	}
+	if err = r.RenameProfile(ctx, 1, 10, second.ID, "second"); err != nil {
+		t.Fatal("rename self", err)
+	}
+	if err = r.DeleteProfile(ctx, 1, 10, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	other := domain.SysProfile{VaultID: 11, Name: "desktop"}
+	if err = r.CreateProfile(ctx, 1, &other); err != nil {
+		t.Fatal("same name in another vault", err)
+	}
+	if err = r.DeleteProfile(ctx, 1, 11, other.ID); err != nil {
+		t.Fatal(err)
 	}
 	if _, err = r.GetProfile(ctx, 1, 11, p.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("cross vault profile", err)

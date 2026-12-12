@@ -2,8 +2,11 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+var ErrSysProfileNameExists = errors.New("system_profile_name_exists")
 
 type SysProfile struct {
 	ID        int64     `json:"id"`
