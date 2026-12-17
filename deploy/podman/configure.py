@@ -54,18 +54,29 @@ if mode == 'context':
             shutil.copyfile(p, target)
 elif mode == 'database':
     root = Path(sys.argv[2]); path = root / 'database.json'
-    if path.exists():
-        c = json.loads(path.read_text())
-    else:
-        c = {'host': input('PostgreSQL host: ').strip(), 'port': int(input('Port [5432]: ') or '5432'),
-             'ssl-mode': input('SSL mode [require]: ').strip() or 'require',
-             'name': input('Database [fast_note_sync]: ').strip() or 'fast_note_sync',
-             'username': input('Service role [fast_note_sync_app]: ').strip() or 'fast_note_sync_app',
-             'password': secrets.token_hex(32)}
-        save(path, c)  # Preserve generated credentials across partially completed retries.
+    previous = json.loads(path.read_text()) if path.exists() else {}
+    def prompt(label, key, default=''):
+        value = previous.get(key, default)
+        return input(f'{label} [{value}]: ' if value else f'{label}: ').strip() or str(value)
+    c = {'host': prompt('PostgreSQL host', 'host'),
+         'port': int(prompt('Port', 'port', 5432)),
+         'ssl-mode': prompt('SSL mode', 'ssl-mode', 'require'),
+         'name': prompt('Database', 'name', 'fast_note_sync'),
+         'username': prompt('Service role', 'username', 'fast_note_sync_app')}
+    if not c['host'] or not 1 <= c['port'] <= 65535:
+        raise ValueError('A host and a port between 1 and 65535 are required.')
+    if c['ssl-mode'] not in ('disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full'):
+        raise ValueError('Invalid SSL mode; use disable, allow, prefer, require, verify-ca or verify-full.')
+    same_role = all(c[k] == previous.get(k) for k in ('host', 'port', 'username'))
+    c['password'] = previous['password'] if same_role else secrets.token_hex(32)
     admin = input('Administrator role: ').strip()
     password = getpass.getpass('Administrator password: ')
     maintenance = input('Maintenance database [postgres]: ').strip() or 'postgres'
+    if c != previous:
+        if previous:
+            with tempfile.NamedTemporaryFile(mode='w', prefix='database.previous-', suffix='.json', dir=root, delete=False) as backup:
+                json.dump(previous, backup)
+        save(path, c)  # Keep credentials for retries, even if database creation fails.
     run = lambda sql: query(c, admin, password, maintenance, sql)
     role, db = sql_ident(c['username']), sql_ident(c['name'])
     if not run('SELECT 1 FROM pg_roles WHERE rolname=' + sql_literal(c['username']) + ';'):
@@ -82,11 +93,14 @@ elif mode == 'database':
 elif mode == 'config':
     root = Path(sys.argv[2]); template = Path(sys.argv[3])
     config = root / 'config/config.yaml'
-    c = json.loads((root / 'database.json').read_text())
+    bootstrap = json.loads((root / 'database.json').read_text())
+    c = bootstrap
     if not config.exists():
         data = yaml.safe_load(template.read_text())
         for key in ('database', 'user-database'):
             data[key].update(c, type='postgres', schema='public')
+            if os.environ.get('FNS_DB_CONTAINER_HOST'):
+                data[key]['host'] = os.environ['FNS_DB_CONTAINER_HOST']
         data['server'].update({'http-port': ':9000', 'webgui-port': '', 'share-port': '', 'ext-api-url': input('External HTTPS URL: ').strip()})
         data['security']['auth-token-key'] = secrets.token_hex(32)
         data['security']['share-token-key'] = secrets.token_hex(32)
@@ -97,4 +111,9 @@ elif mode == 'config':
         c = data[key]
         if c['type'] != 'postgres':
             raise RuntimeError('Both database configurations must explicitly use postgres.')
-        query(c, c['username'], c['password'], c['name'], 'SELECT 1;')
+        # Podman's host alias exists only inside the container. Preflight runs
+        # on the host, using the bootstrap address but the actual runtime credentials.
+        check = dict(c)
+        if c['host'] == 'host.containers.internal':
+            check['host'] = bootstrap['host']
+        query(check, c['username'], c['password'], c['name'], 'SELECT 1;')

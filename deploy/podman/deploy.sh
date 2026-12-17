@@ -5,6 +5,7 @@ require flock
 require psql
 require curl
 [[ $# == 1 ]] || fail 'Usage: deploy.sh LOCAL_IMAGE'
+storage_home
 [[ -f "$FNS_HOME/database.json" ]] || fail 'Run init-postgres.sh first'
 mkdir -p "$FNS_HOME"/{config,storage,backups}
 exec 9>"$FNS_HOME/deploy.lock"
@@ -15,9 +16,14 @@ trap 'rm -rf "$TMP"' EXIT
 CID=$(podman create "$ID")
 podman cp "$CID:/defaults/config.yaml" "$TMP/template.yaml" || { podman rm "$CID"; exit 1; }
 podman rm "$CID" >/dev/null
+echo 'Checking configuration and host-side PostgreSQL connectivity...'
 python3 "$HERE/configure.py" config "$FNS_HOME" "$TMP/template.yaml"
-PORT=${FNS_PORT:-9000}
-[[ $PORT =~ ^[0-9]+$ && $PORT -ge 1024 && $PORT -le 65535 ]] || fail 'Invalid non-root host port'
+SAVED_PORT=9000
+if [[ -f "$FNS_HOME/host-port" ]]; then SAVED_PORT=$(cat "$FNS_HOME/host-port"); fi
+PORT=${FNS_PORT:-$SAVED_PORT}
+[[ $PORT == none || ( $PORT =~ ^[0-9]+$ && $PORT -ge 1024 && $PORT -le 65535 ) ]] || fail 'Invalid non-root host port (or use none)'
+PUBLISH_PORT="PublishPort=127.0.0.1:$PORT:9000"
+if [[ $PORT == none ]]; then PUBLISH_PORT=''; fi
 [[ $FNS_HOME != *$'\n'* && $FNS_HOME != *'%'* && $FNS_HOME != *'"'* && $FNS_HOME != *' '* ]] || fail 'Deployment path must not contain whitespace, quotes or percent signs'
 QDIR="$HOME/.config/containers/systemd"
 QFILE="$QDIR/$UNIT.container"
@@ -29,7 +35,7 @@ Description=Fast Note Sync
 Image=$ID
 Pull=never
 ContainerName=$UNIT
-PublishPort=127.0.0.1:$PORT:9000
+$PUBLISH_PORT
 Volume=$FNS_HOME/config:/fast-note-sync/config
 Volume=$FNS_HOME/storage:/fast-note-sync/storage
 ReadOnly=true
@@ -43,8 +49,15 @@ TimeoutStopSec=60
 WantedBy=default.target
 UNIT
 healthy() {
- curl --fail --silent --max-time 5 "http://127.0.0.1:$PORT/api/health" |
+ health_response |
  python3 -c 'import json,sys; d=json.load(sys.stdin); d=d.get("data",d); sys.exit(0 if d.get("status")=="healthy" else 1)' 2>/dev/null
+}
+health_response() {
+ if [[ $PORT == none ]]; then
+  podman exec "$UNIT" curl --fail --silent --max-time 5 http://127.0.0.1:9000/api/health
+ else
+  curl --fail --silent --max-time 5 "http://127.0.0.1:$PORT/api/health"
+ fi
 }
 HASH=$(cat "$TMP/$UNIT.container" "$FNS_HOME/config/config.yaml" | sha256sum | cut -d' ' -f1)
 if [[ -f "$QFILE" && ! -f "$FNS_HOME/deployment.json" ]]; then
@@ -69,12 +82,12 @@ for name in ('config','storage'):
 if shutil.disk_usage(p).free < needed + 64*1024*1024:
     raise SystemExit('Insufficient free space for an update backup')
 PYSPACE
- systemctl --user stop "$UNIT.service"
+ if [[ -f "$QFILE" ]]; then systemctl --user stop "$UNIT.service"; fi
  BACKUP="$FNS_HOME/backups/$(date -u +%Y%m%dT%H%M%SZ)-$$"
  mkdir "$BACKUP"
  # Any failure leaves the old version stopped and data intact.
  tar -C "$FNS_HOME" -czf "$BACKUP/files.tar.gz" config storage
- cp "$QFILE" "$BACKUP/previous.container"
+ if [[ -f "$QFILE" ]]; then cp "$QFILE" "$BACKUP/previous.container"; fi
  cp "$FNS_HOME/deployment.json" "$BACKUP/deployment.json"
 fi
 cp "$TMP/$UNIT.container" "$QFILE.tmp"
@@ -87,10 +100,12 @@ p=Path(sys.argv[1]); t=p.with_suffix('.tmp')
 t.write_text(json.dumps({'image':sys.argv[2], 'status':'pending'})); t.replace(p)
 PY
 systemctl --user daemon-reload
+echo 'Starting service; waiting for HTTP health and database checks...'
 if systemctl --user start "$UNIT.service"; then
  for ((i=0;i<60;i++)); do
   if systemctl --user is-active --quiet "$UNIT.service" && healthy && python3 "$HERE/configure.py" config "$FNS_HOME" "$TMP/template.yaml"; then
    printf '%s\n' "$HASH" >"$FNS_HOME/desired.sha256"
+   printf '%s\n' "$PORT" >"$FNS_HOME/host-port"
    python3 - "$FNS_HOME/deployment.json" <<'PY'
 import json,sys
 from pathlib import Path
@@ -98,6 +113,9 @@ p=Path(sys.argv[1]); d=json.loads(p.read_text()); d['status']='healthy'; p.write
 PY
    echo 'Deployment healthy.'; exit 0
   fi
+  STATE=$(systemctl --user show "$UNIT.service" -p ActiveState --value)
+  case "$STATE" in inactive|failed) echo "Service exited before becoming healthy (state=$STATE)." >&2; break;; esac
+  if (( i % 10 == 0 )); then echo "Waiting for service readiness (attempt $((i + 1))/60)..."; fi
   sleep 2
  done
 fi
