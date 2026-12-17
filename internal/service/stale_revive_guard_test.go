@@ -107,21 +107,23 @@ func TestNoteService_ModifyOrCreate_StaleReviveRejected(t *testing.T) {
 
 	svc := NewNoteService(nil, noteRepo, nil, nil, nil, nil, stubVaultService{}, stubFolderService{}, nil, nil, nil, nil)
 
-	_, got, err := svc.ModifyOrCreate(context.Background(), 1, &dto.NoteModifyOrCreateRequest{
-		Vault:       "vault",
-		Path:        "skills/old.md",
-		PathHash:    "h1",
-		Content:     "stale re-reported content",
-		ContentHash: "stalehash",
-		Mtime:       200,
-		Ctime:       200,
-	}, true)
+	for _, times := range [][2]int64{{200, 200}, {0, 0}, {200, 0}, {0, 200}} {
+		_, got, err := svc.ModifyOrCreate(context.Background(), 1, &dto.NoteModifyOrCreateRequest{
+			Vault:       "vault",
+			Path:        "skills/old.md",
+			PathHash:    "h1",
+			Content:     "stale re-reported content",
+			ContentHash: "stalehash",
+			Mtime:       times[0],
+			Ctime:       times[1],
+		}, true)
 
-	require.ErrorIs(t, err, code.ErrorStaleReviveRejected,
-		"Bug: mtime/ctime 均早于删除时刻的上传必须被墓碑闸门拒绝（修复前会被无条件复活）")
-	require.Nil(t, got)
-	noteRepo.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
-	noteRepo.AssertNotCalled(t, "Create", mock.Anything, mock.Anything, mock.Anything)
+		require.ErrorIs(t, err, code.ErrorStaleReviveRejected,
+			"Bug: mtime/ctime 均早于删除时刻的上传必须被墓碑闸门拒绝（修复前会被无条件复活）")
+		require.Nil(t, got)
+		noteRepo.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
+		noteRepo.AssertNotCalled(t, "Create", mock.Anything, mock.Anything, mock.Anything)
+	}
 }
 
 // TestNoteService_ModifyOrCreate_FreshMtimeRevivesDeletedNote：mtime 晚于删除时刻
@@ -209,22 +211,24 @@ func TestFileService_UpdateOrCreate_StaleReviveRejected(t *testing.T) {
 
 	svc := NewFileService(nil, fileRepo, nil, stubVaultService{}, stubFolderService{}, nil, nil, nil, nil)
 
-	_, got, err := svc.UpdateOrCreate(context.Background(), 1, &dto.FileUpdateRequest{
-		Vault:       "vault",
-		Path:        "skills/img.png",
-		PathHash:    "fh1",
-		ContentHash: "stalehash",
-		SavePath:    "/tmp/test-not-written",
-		Size:        5,
-		Ctime:       200,
-		Mtime:       200,
-	}, true)
+	for _, times := range [][2]int64{{200, 200}, {0, 0}, {200, 0}, {0, 200}} {
+		_, got, err := svc.UpdateOrCreate(context.Background(), 1, &dto.FileUpdateRequest{
+			Vault:       "vault",
+			Path:        "skills/img.png",
+			PathHash:    "fh1",
+			ContentHash: "stalehash",
+			SavePath:    "/tmp/test-not-written",
+			Size:        5,
+			Ctime:       times[1],
+			Mtime:       times[0],
+		}, true)
 
-	require.ErrorIs(t, err, code.ErrorStaleReviveRejected,
-		"Bug: 附件陈旧重报同样必须被墓碑闸门拒绝")
-	require.Nil(t, got)
-	fileRepo.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
-	fileRepo.AssertNotCalled(t, "Create", mock.Anything, mock.Anything, mock.Anything)
+		require.ErrorIs(t, err, code.ErrorStaleReviveRejected,
+			"Bug: 附件陈旧重报同样必须被墓碑闸门拒绝")
+		require.Nil(t, got)
+		fileRepo.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
+		fileRepo.AssertNotCalled(t, "Create", mock.Anything, mock.Anything, mock.Anything)
+	}
 }
 
 func TestFileService_UpdateOrCreate_FreshEditRevivesDeletedFile(t *testing.T) {
