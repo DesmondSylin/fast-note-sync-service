@@ -1,5 +1,9 @@
-//go:build amd64 || arm64
+//go:build sonic
 
+// Optional Sonic JSON implementation (opt-in via `-tags sonic`).
+// Note: Sonic preserves invalid UTF-8 bytes verbatim, which may cause gws to reject text frames.
+// 可选的 Sonic JSON 实现（需通过 `-tags sonic` 显式启用）。
+// 注意：Sonic 会原样保留非法 UTF-8 字节，可能导致 gws 拒绝 text frame 并断连。
 package json
 
 import (

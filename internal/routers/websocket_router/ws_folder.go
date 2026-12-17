@@ -289,6 +289,15 @@ func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.Fo
 		for pathHash := range cFoldersKeys {
 			folder := cFolders[pathHash]
 
+			// 墓碑闸门：服务端已删除的目录不得被客户端上报复活
+			// （客户端快照失效后的全量重报会把删除顶回来，是复活拉锯的主要目录通道）。
+			if deleted, err := folderSvc.IsDeleted(ctx, uid, params.Vault, folder.PathHash); err == nil && deleted {
+				h.App.Logger().Debug("websocket_router.folder.FolderSync.skipDeletedFolder",
+					zap.String(logpkg.FieldTraceID, c.TraceID),
+					zap.String(logpkg.FieldPath, folder.Path))
+				continue
+			}
+
 			newFolder, err := folderSvc.UpdateOrCreate(ctx, uid, &dto.FolderCreateRequest{
 				Vault:    params.Vault,
 				Path:     folder.Path,
@@ -341,6 +350,7 @@ func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.Fo
 			PageSize:     pageSize,
 			Window:       window,
 		}
+		entry.ConnDone = connDone(c)
 		syncDownloadStore(params.Context, "folder", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
@@ -361,6 +371,11 @@ func (h *FolderWSHandler) FolderSyncPageAck(c *pkgapp.WebsocketClient, msg *pkga
 		h.App.Logger().Warn("FolderSyncPageAck: sync download entry not found",
 			zap.String(logpkg.FieldTraceID, c.TraceID),
 			zap.String("context", params.Context))
+		// When the in-memory context has expired (e.g., server restart or TTL eviction),
+		// reply with an empty FolderSyncEnd so the client resets pagination state and avoids a 15s resend loop.
+		// 内存态 context 失效（服务重启/TTL 回收）时，主动回一条全 0 counts 的 FolderSyncEnd，
+		// 避免客户端陷入每 15 秒重发的死循环，使其重置分页状态并重新协商。
+		c.ToResponse(code.Success.WithData(dto.FolderSyncEndMessage{LastTime: 0}).WithVault(params.Vault).WithContext(params.Context), FolderSyncEnd)
 		return
 	}
 
