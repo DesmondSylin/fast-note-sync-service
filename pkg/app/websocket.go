@@ -266,11 +266,13 @@ type DiffMergeEntry struct {
 // WebsocketClient struct to store each WebSocket connection and its associated state
 // WebsocketClient 结构体来存储每个 WebSocket 连接及其相关状态
 type WebsocketClient struct {
-	conn                *gws.Conn                 // Underlying WebSocket connection handle // WebSocket 底层连接句柄
-	done                chan struct{}             // Close signal channel, used for graceful shutdown // 关闭信号通道，用于优雅关闭读/写协程
-	app                 AppContainer              // App Container reference // App Container 引用
-	Server              *WebsocketServer          // WebSocket server reference // WebSocket 服务器引用，用于访问全局状态（如会话）
-	Ctx                 *gin.Context              // Original HTTP upgrade request context // 原始 HTTP 升级请求的上下文
+	conn                *gws.Conn        // Underlying WebSocket connection handle // WebSocket 底层连接句柄
+	done                chan struct{}    // Close signal channel, used for graceful shutdown // 关闭信号通道，用于优雅关闭读/写协程
+	app                 AppContainer     // App Container reference // App Container 引用
+	Server              *WebsocketServer // WebSocket server reference // WebSocket 服务器引用，用于访问全局状态（如会话）
+	authClientType      string           // x-client header, falling back to the upgrade query
+	authUserAgent       string
+	translator          ut.Translator
 	WsCtx               context.Context           // Long-lifecycle context for WebSocket connection // WebSocket 连接的长生命周期 context
 	WsCancel            context.CancelFunc        // Used to cancel WsCtx // 用于取消 WsCtx
 	TraceID             string                    // Trace ID of the connection // 连接的追踪 ID
@@ -492,10 +494,8 @@ func (c *WebsocketClient) BindAndValidWithAction(action string, data []byte, obj
 			}
 			if err := validator.ValidateStruct(obj); err != nil {
 				if validationErrors, ok := err.(validatorV10.ValidationErrors); ok {
-					v := c.Ctx.Value("trans")
-					trans := v.(ut.Translator)
 					for _, validationErr := range validationErrors {
-						translatedMsg := validationErr.Translate(trans)
+						translatedMsg := validationErr.Translate(c.translator)
 						errs = append(errs, &ValidError{
 							Key:     validationErr.Field(),
 							Message: translatedMsg,
@@ -530,15 +530,10 @@ func (c *WebsocketClient) BindAndValidWithAction(action string, data []byte, obj
 		// If verification fails, check error type
 		// 如果验证失败，检查错误类型
 		if validationErrors, ok := err.(validatorV10.ValidationErrors); ok {
-			// Get translator
-			// 获取翻译器
-			v := c.Ctx.Value("trans")
-			trans := v.(ut.Translator)
-
 			// Iterate through validation errors and translate them
 			// 遍历验证错误并进行翻译
 			for _, validationErr := range validationErrors {
-				translatedMsg := validationErr.Translate(trans) // Translate error message
+				translatedMsg := validationErr.Translate(c.translator) // Translate error message
 				// Translate error message
 				// 翻译错误消息
 				errs = append(errs, &ValidError{
@@ -1066,15 +1061,24 @@ func (w *WebsocketServer) Run() gin.HandlerFunc {
 		// 从 HTTP 请求中提取或生成 Trace ID
 		traceID := extractOrGenerateTraceID(c)
 
+		// Gin recycles c after this handler returns. Keep the upgrade identity
+		// separate from metadata that a later ClientInfo message can change.
+		authClientType := c.GetHeader("x-client")
+		if authClientType == "" {
+			authClientType = c.Query("client")
+		}
+		translator, _ := c.Value("trans").(ut.Translator)
 		client := &WebsocketClient{
-			conn:       socket,
-			done:       make(chan struct{}),
-			app:        w.app,
-			Server:     w,
-			Ctx:        c,
-			SF:         new(singleflight.Group),
-			StartTime:  timex.Now(),
-			remoteAddr: c.ClientIP(),
+			conn:           socket,
+			done:           make(chan struct{}),
+			app:            w.app,
+			Server:         w,
+			authClientType: authClientType,
+			authUserAgent:  c.GetHeader("User-Agent"),
+			translator:     translator,
+			SF:             new(singleflight.Group),
+			StartTime:      timex.Now(),
+			remoteAddr:     c.ClientIP(),
 		}
 
 		// Extract client info from query parameters
@@ -1186,14 +1190,8 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 		// Verify 3D RBAC permissions via injected handler
 		// 通过注入的处理函数验证 3D RBAC 权限
 		if w.tokenVerifyHandler != nil {
-			reqClientType := c.Ctx.GetHeader("x-client")
-			if reqClientType == "" {
-				reqClientType = c.Ctx.Query("client")
-			}
-			reqUserAgent := c.Ctx.GetHeader("User-Agent")
-			reqIP := c.Ctx.ClientIP()
-
-			scope, vaults, err := w.tokenVerifyHandler(c.Context(), uid, user.TokenID, user.Nonce, reqClientType, c.ClientName(), c.ClientVersion(), reqUserAgent, reqIP)
+			scope, vaults, err := w.tokenVerifyHandler(c.Context(), uid, user.TokenID, user.Nonce,
+				c.authClientType, c.ClientName(), c.ClientVersion(), c.authUserAgent, c.remoteAddr)
 			if err != nil {
 				log(LogError, "WS Authorization FAILD: Token verify failed", zap.Error(err))
 				if appErr, ok := err.(*code.Code); ok {
