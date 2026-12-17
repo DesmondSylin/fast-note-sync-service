@@ -7,7 +7,7 @@
 1. 管理員執行 `sudo bash setup-host.sh`，準備套件與 `fns` 帳號（重跑沿用）。確認 `/etc/subuid`、`/etc/subgid` 包含 fns，`podman info` 顯示 cgroup v2。
 2. 以 `fns` 登入（例如 SSH；需有有效 user systemd session），在該帳號可讀的 checkout 執行後續指令。所有建置、部署都使用同一帳號。
 3. `./init-postgres.sh`：輸入遠端 PostgreSQL 管理者連線資訊，建立專用 database/role。管理者需有 CREATEROLE、CREATEDB 與指定 owner 的權限。TLS 預設 require；需要 CA 驗證可選 verify-full 並按 libpq 標準配置憑證。
-4. `./build.sh`：最後一行為映像名稱。編譯使用 go.mod 對應的 Go 1.26；主機不需 Go。
+4. `./build.sh`：最後一行為映像名稱。編譯使用 go.mod 對應的 Go 1.27；主機不需 Go。
 5. `./deploy.sh localhost/fast-note-sync:版本`：首次詢問對外 HTTPS URL；啟動後檢查狀態。
 6. 既有反向代理指向 `http://127.0.0.1:9000`，須支援 WebSocket。以實際代理流量確認來源 IP，必要時在 `server.trusted-proxies` 設定精確來源，不設全網信任。Tunnel 由主機提供，不啟用服務內建 Tunnel。
 
