@@ -2,6 +2,7 @@ package websocket_router
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
@@ -409,7 +410,40 @@ func (h *NoteWSHandler) NoteModify(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 
 		_, note, err := noteSvc.ModifyOrCreate(ctx, c.User.UID, params, true, checkedNote)
 		if err != nil {
+			// 陈旧重报被墓碑闸门拒绝：仅静默确认以清理客户端 pending 状态
+			// （不广播、不推进同步水位），并补发删除指令让该客户端清理本地残留。
+			if errors.Is(err, code.ErrorStaleReviveRejected) {
+				c.ToResponse(code.Success.WithData(dto.NoteModifyAckMessage{
+					Path:     params.Path,
+					PathHash: params.PathHash,
+				}).WithVault(params.Vault).WithContext(params.Context), string(NoteModifyAck))
+				if checkedNote != nil {
+					c.ToResponse(code.Success.WithData(dto.NoteSyncDeleteMessage{
+						Path:             checkedNote.Path,
+						PathHash:         checkedNote.PathHash,
+						Ctime:            checkedNote.Ctime,
+						Mtime:            checkedNote.Mtime,
+						Size:             checkedNote.Size,
+						UpdatedTimestamp: checkedNote.UpdatedTimestamp,
+					}).WithVault(params.Vault).WithContext(params.Context), string(NoteSyncDelete))
+				}
+				return
+			}
 			h.respondError(c, code.ErrorNoteModifyOrCreateFailed, err, "websocket_router.note.NoteModify.ModifyOrCreate")
+			return
+		}
+
+		if note == nil {
+			// Content already stored (same mtime and hash): ack so the client clears its pending queue
+			var lastTime int64
+			if nodeCheck != nil {
+				lastTime = nodeCheck.UpdatedTimestamp
+			}
+			c.ToResponse(code.Success.WithData(dto.NoteModifyAckMessage{
+				LastTime: lastTime,
+				Path:     params.Path,
+				PathHash: params.PathHash,
+			}).WithVault(params.Vault).WithContext(params.Context), string(NoteModifyAck))
 			return
 		}
 
@@ -443,7 +477,7 @@ func (h *NoteWSHandler) NoteModify(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 				Mtime:            nodeCheck.Mtime,
 				UpdatedTimestamp: nodeCheck.UpdatedTimestamp,
 			},
-		).WithVault(params.Vault), NoteSyncMtime)
+		).WithVault(params.Vault).WithContext(params.Context), NoteSyncMtime)
 		return
 	default:
 		// SuccessNoUpdate 场景也需发 NoteModifyAck，避免客户端 pendingNoteModifies 条目泄漏导致无限重传
@@ -529,7 +563,7 @@ func (h *NoteWSHandler) NoteModifyCheck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 				Mtime:            nodeCheck.Mtime,
 				UpdatedTimestamp: nodeCheck.UpdatedTimestamp,
 			},
-		), NoteSyncMtime)
+		).WithVault(params.Vault), NoteSyncMtime)
 		return
 	default:
 		c.ToResponse(code.SuccessNoUpdate.WithVault(params.Vault))
@@ -1204,6 +1238,7 @@ func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSy
 				return n.Content, nil
 			},
 		}
+		entry.ConnDone = connDone(c)
 		syncDownloadStore(params.Context, "note", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
@@ -1224,6 +1259,11 @@ func (h *NoteWSHandler) NoteSyncPageAck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 		h.App.Logger().Warn("NoteSyncPageAck: sync download entry not found",
 			zap.String(logger.FieldTraceID, c.TraceID),
 			zap.String("context", params.Context))
+		// When the in-memory context has expired (e.g., server restart or TTL eviction),
+		// reply with an empty NoteSyncEnd so the client resets pagination state and avoids a 15s resend loop.
+		// 内存态 context 失效（服务重启/TTL 回收）时，主动回一条全 0 counts 的 NoteSyncEnd，
+		// 避免客户端陷入每 15 秒重发的死循环，使其重置分页状态并重新协商。
+		c.ToResponse(code.Success.WithData(dto.NoteSyncEndMessage{LastTime: 0}).WithVault(params.Vault).WithContext(params.Context), NoteSyncEnd)
 		return
 	}
 

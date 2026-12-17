@@ -604,6 +604,7 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 			PageSize:     pageSize,
 			Window:       window,
 		}
+		entry.ConnDone = connDone(c)
 		syncDownloadStore(params.Context, "setting", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
@@ -624,6 +625,11 @@ func (h *SettingWSHandler) SettingSyncPageAck(c *pkgapp.WebsocketClient, msg *pk
 		h.App.Logger().Warn("SettingSyncPageAck: sync download entry not found",
 			zap.String(logger.FieldTraceID, c.TraceID),
 			zap.String("context", params.Context))
+		// When the in-memory context has expired (e.g., server restart or TTL eviction),
+		// reply with an empty SettingSyncEnd so the client resets pagination state and avoids a 15s resend loop.
+		// 内存态 context 失效（服务重启/TTL 回收）时，主动回一条全 0 counts 的 SettingSyncEnd，
+		// 避免客户端陷入每 15 秒重发的死循环，使其重置分页状态并重新协商。
+		c.ToResponse(code.Success.WithData(dto.SettingSyncEndMessage{LastTime: 0}).WithVault(params.Vault).WithContext(params.Context), SettingSyncEnd)
 		return
 	}
 

@@ -1714,6 +1714,18 @@ func (w *WebsocketServer) OnMessage(conn *gws.Conn, message *gws.Message) {
 		return
 	}
 
+	uid := "Guest"
+	if c.User != nil {
+		uid = c.User.ID
+	}
+
+	// Any inbound frame proves the peer is alive. On a slow uplink the browser's pong
+	// queues behind buffered upload chunks and can arrive later than WSPingWait, which made
+	// PingLoop kill clients that were actively streaming attachments. Treat data as liveness.
+	// 收到任何数据帧都说明对端活着。慢上行时浏览器的 pong 会排在待发送的附件分片后面，
+	// 晚于 WSPingWait 才到，导致 PingLoop 误杀正在上传附件的客户端。数据帧同样刷新存活时间。
+	c.lastPongAt.Store(time.Now().Unix())
+
 	// Set deadline
 	// 设置延时
 	_ = conn.SetDeadline(time.Now().Add(w.config.PingWait * time.Second))
@@ -1721,7 +1733,7 @@ func (w *WebsocketServer) OnMessage(conn *gws.Conn, message *gws.Message) {
 	if message.Opcode == gws.OpcodeBinary {
 		data := message.Data.Bytes()
 		if len(data) < 2 {
-			log(LogError, "WS OnMessage Binary too short", zap.String("uid", c.User.ID))
+			log(LogError, "WS OnMessage Binary too short", zap.String("uid", uid))
 			return
 		}
 		prefix := string(data[:2])
@@ -1733,6 +1745,11 @@ func (w *WebsocketServer) OnMessage(conn *gws.Conn, message *gws.Message) {
 		copy(payloadCopy, payload)
 
 		if handler, ok := w.binaryHandlers[prefix]; ok {
+			// Binary upload handlers bypass the text/protobuf authentication interceptor.
+			if c.User == nil {
+				c.ToResponse(code.ErrorNotUserAuthToken)
+				return
+			}
 			// Submit task through Worker Pool
 			// 通过 Worker Pool 提交任务
 			err := w.app.SubmitTaskAsync(c.Context(), func(ctx context.Context) error {
@@ -1743,13 +1760,13 @@ func (w *WebsocketServer) OnMessage(conn *gws.Conn, message *gws.Message) {
 					return ctx.Err()
 				default:
 				}
-				// Verify binary message permission (currently only "00" for file chunk upload)
+				// Binary uploads use file_w for attachments and config_w for system files.
 				permission := "file_w"
 				if prefix == "01" {
 					permission = "config_w"
 				}
 				if !VerifyPermissions(c.Scope, "ws", c.ClientType(), permission) {
-					log(LogWarn, "WS OnMessage Binary Permission Denied", zap.String("prefix", prefix), zap.String("uid", c.User.ID))
+					log(LogWarn, "WS OnMessage Binary Permission Denied", zap.String("prefix", prefix), zap.String("uid", uid))
 					c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied: binary " + prefix))
 					return nil
 				}
@@ -1761,24 +1778,24 @@ func (w *WebsocketServer) OnMessage(conn *gws.Conn, message *gws.Message) {
 				// Worker Pool 满载或已关闭，记录错误并返回错误响应
 				log(LogError, "WS OnMessage Worker Pool error",
 					zap.String("prefix", prefix),
-					zap.String("uid", c.User.ID),
+					zap.String("uid", uid),
 					zap.Error(err))
 				c.ToResponse(code.ErrorServerBusy)
 				return
 			}
 		} else if prefix == "pb" {
 			if !c.UseProtobuf() {
-				log(LogWarn, "WS OnMessage received Protobuf but UseProtobuf is false", zap.String("uid", c.User.ID))
+				log(LogWarn, "WS OnMessage received Protobuf but UseProtobuf is false", zap.String("uid", uid))
 				return
 			}
 			if w.EnvelopeDecoder == nil {
-				log(LogError, "WS OnMessage EnvelopeDecoder is nil", zap.String("uid", c.User.ID))
+				log(LogError, "WS OnMessage EnvelopeDecoder is nil", zap.String("uid", uid))
 				return
 			}
 
 			action, innerPayload, err := w.EnvelopeDecoder(payloadCopy)
 			if err != nil {
-				log(LogError, "WS OnMessage Protobuf Envelope decode failed", zap.Error(err), zap.String("uid", c.User.ID))
+				log(LogError, "WS OnMessage Protobuf Envelope decode failed", zap.Error(err), zap.String("uid", uid))
 				return
 			}
 
@@ -1827,7 +1844,7 @@ func (w *WebsocketServer) OnMessage(conn *gws.Conn, message *gws.Message) {
 		msg.Type = messageStr[:index]           // Extract the part before the separator // 提取分隔符之前的部分
 		msg.Data = []byte(messageStr[index+1:]) // Extract the part after the separator // 提取分隔符之后的部分
 	} else {
-		log(LogError, "WS OnMessage", zap.String("type", "Illegal message type"), zap.String("uid", c.User.ID))
+		log(LogError, "WS OnMessage", zap.String("type", "Illegal message type"), zap.String("uid", uid))
 		return
 	}
 
@@ -1902,12 +1919,18 @@ func (w *WebsocketServer) BroadcastToUser(uid int64, code *code.Code, action str
 		if uc.conn == nil {
 			continue
 		}
-		if err := b.Broadcast(uc.conn); err != nil {
-			if uc.failCount.Add(1) == 4 {
-				uc.conn.WriteClose(1000, []byte("broadcast failed"))
+		client := uc
+		handleResult := func(err error) {
+			if err != nil {
+				if client.failCount.Add(1) == 4 {
+					client.conn.WriteClose(1000, []byte("broadcast failed"))
+				}
+			} else {
+				client.failCount.Store(0)
 			}
-		} else {
-			uc.failCount.Store(0)
+		}
+		if err := b.Broadcast(client.conn, handleResult); err != nil {
+			handleResult(err)
 		}
 	}
 }

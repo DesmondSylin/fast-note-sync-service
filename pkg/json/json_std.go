@@ -1,5 +1,8 @@
-//go:build !amd64 && !arm64
+//go:build !sonic
 
+// Standard library encoding/json replaces invalid UTF-8 bytes with U+FFFD,
+// ensuring WebSocket text frames remain valid UTF-8.
+// 默认使用标准库 encoding/json，保证非法 UTF-8 字节被替换为 U+FFFD，从而使 WebSocket text frame 始终为合法 UTF-8。
 package json
 
 import (

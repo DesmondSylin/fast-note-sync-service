@@ -32,8 +32,9 @@ type Services struct {
 func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap.Logger) *Services {
 	svcConfig := &service.ServiceConfig{
 		User: service.UserServiceConfig{
-			RegisterIsEnable: cfg.User.RegisterIsEnable,
-			AdminUID:         cfg.User.AdminUID,
+			PasswordLoginIsEnable: cfg.User.PasswordLoginIsEnable,
+			RegisterIsEnable:      cfg.User.RegisterIsEnable,
+			AdminUID:              cfg.User.AdminUID,
 		},
 		Token: service.TokenServiceConfig{
 			WebGUILoginTokenExpiry: cfg.Security.WebGUILoginTokenExpiry,
@@ -79,7 +80,7 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 		repos.BackupRepo,
 		logger,
 	)
-	s.StorageService = service.NewStorageService(repos.StorageRepo, &cfg.Storage)
+	s.StorageService = service.NewStorageService(repos.StorageRepo, &cfg.Storage, &cfg.User)
 	s.BackupService = service.NewBackupService(repos.BackupRepo, repos.NoteRepo, repos.FolderRepo, repos.FileRepo, repos.VaultRepo, s.StorageService, &cfg.Storage, cfg.App.TempPath, logger)
 	s.GitSyncService = service.NewGitSyncService(repos.GitSyncRepo, repos.NoteRepo, repos.FolderRepo, repos.FileRepo, repos.VaultRepo, repos.SettingRepo, &cfg.Git, logger)
 

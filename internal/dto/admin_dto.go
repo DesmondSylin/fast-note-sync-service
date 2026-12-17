@@ -5,9 +5,10 @@ import "time"
 // AdminWebGUIConfig WebGUI configuration response structure (public interface)
 // AdminWebGUIConfig WebGUI 配置响应结构（公开接口）
 type AdminWebGUIConfig struct {
-	FontSet          string `json:"fontSet"`          // Font set // 字体设置
-	RegisterIsEnable bool   `json:"registerIsEnable"` // Registration enablement // 是否开启注册
-	FtsBleveEnabled  bool   `json:"ftsBleveEnabled"`  // Whether Bleve FTS is enabled // 是否启用 Bleve 全文搜索
+	PasswordLoginIsEnable bool   `json:"passwordLoginIsEnable"` // Local password login // 本地密码登录
+	FontSet               string `json:"fontSet"`               // Font set // 字体设置
+	RegisterIsEnable      bool   `json:"registerIsEnable"`      // Registration enablement // 是否开启注册
+	FtsBleveEnabled       bool   `json:"ftsBleveEnabled"`       // Whether Bleve FTS is enabled // 是否启用 Bleve 全文搜索
 }
 
 // AdminCheckResponse Admin check response structure
@@ -104,8 +105,6 @@ type AdminUserDatabaseConfig struct {
 	Charset             string `json:"charset" form:"charset"`                                           // Charset // 字符集
 	ParseTime           bool   `json:"parseTime" form:"parseTime"`                                       // Parse time // 是否解析时间
 }
-
-
 
 // AdminCloudflareConfig Cloudflare tunnel configuration
 // AdminCloudflareConfig Cloudflare 隧道配置
