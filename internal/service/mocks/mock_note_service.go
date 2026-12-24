@@ -214,3 +214,11 @@ func (m *MockNoteService) CleanDuplicateNotesAll(ctx context.Context) error {
 	args := m.Called(ctx)
 	return args.Error(0)
 }
+
+func (m *MockNoteService) ListMetaByPathHashes(ctx context.Context, uid int64, vault string, hashes []string) (map[string]*dto.NoteDTO, error) {
+	args := m.Called(ctx, uid, vault, hashes)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(map[string]*dto.NoteDTO), args.Error(1)
+}

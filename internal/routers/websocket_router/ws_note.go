@@ -2,7 +2,6 @@ package websocket_router
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
@@ -10,11 +9,9 @@ import (
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/convert"
-	"github.com/haierkeys/fast-note-sync-service/pkg/diff"
 	"github.com/haierkeys/fast-note-sync-service/pkg/logger"
 	"github.com/haierkeys/fast-note-sync-service/pkg/safego"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
-	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 
 	"go.uber.org/zap"
 )
@@ -91,408 +88,7 @@ func (h *NoteWSHandler) NoteModify(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 	h.App.VaultService.GetOrCreate(ctx, c.User.UID, params.Vault)
 
 	checkParams := convert.StructAssign(params, &dto.NoteUpdateCheckRequest{}).(*dto.NoteUpdateCheckRequest)
-	updateMode, checkedNote, nodeCheck, err := noteSvc.UpdateCheckWithNote(ctx, c.User.UID, checkParams)
-
-	if err != nil {
-		h.respondError(c, code.ErrorNoteModifyOrCreateFailed, err, "websocket_router.note.NoteModify.UpdateCheck")
-		return
-	}
-
-	switch updateMode {
-	case "UpdateContent", "Create":
-
-		var isExcludeSelf bool = true
-
-		// Perform conflict detection when a note with the same name exists on the server
-		// 当服务器存在同名笔记时，进行冲突检测
-		if nodeCheck != nil {
-			serverHash := nodeCheck.ContentHash
-			baseHash := params.BaseHash
-			contentHash := params.ContentHash
-
-			// Skip update and return success (no update) to client when content hasn't changed
-			// 当内容未变化时，跳过更新，给客户端返回成功(无更新)
-			if serverHash == contentHash {
-
-				h.App.Logger().Debug("server content equals client content, skipping update",
-					zap.String(logger.FieldTraceID, c.TraceID),
-					zap.Int64(logger.FieldUID, c.User.UID),
-					zap.String(logger.FieldPath, params.Path),
-					zap.String("contentHash", contentHash))
-				// 内容已存在，仍需发 NoteModifyAck 以便客户端消费 pendingNoteModifies，避免无限重传
-				// Content already exists; still send NoteModifyAck so client can consume pendingNoteModifies and avoid infinite re-upload
-				c.ToResponse(code.Success.WithData(dto.NoteModifyAckMessage{
-					LastTime: nodeCheck.UpdatedTimestamp,
-					Path:     params.Path,
-					PathHash: params.PathHash,
-				}).WithVault(params.Vault).WithContext(params.Context), string(NoteModifyAck))
-				return
-			}
-
-			// =========================================================================
-			// Hard Conflict Protection: 
-			// If strategy is manualMerge, the request has no resolution mark, and serverHash 
-			// differs from baseHash, block the override immediately and return 530.
-			// 
-			// 硬冲突保护：
-			// 如果合并策略为手动合并，请求中未携带解决标记，且云端哈希与客户端基准哈希不匹配，
-			// 直接拦截该覆写并返回 530 错误及冲突明细。
-			// =========================================================================
-			if c.OfflineSyncStrategy() == "manualMerge" && !params.IsConflictResolved && (serverHash != baseHash || params.BaseHashMissing || baseHash == "") {
-				var baseContent string
-				if !params.BaseHashMissing && baseHash != "" {
-					noteHistory, err := h.App.NoteHistoryService.GetByNoteIDAndHash(ctx, c.User.UID, nodeCheck.ID, baseHash)
-					if err == nil && noteHistory != nil {
-						baseContent = noteHistory.Content
-					}
-				}
-				if baseContent == "" {
-					baseContent = nodeCheck.Content
-				}
-
-				c.ToResponse(code.ErrorSyncConflict.WithData(map[string]interface{}{
-					"path":          params.Path,
-					"pathHash":      params.PathHash,
-					"serverContent": nodeCheck.Content,
-					"baseContent":   baseContent,
-					"serverHash":    serverHash,
-				}).WithVault(params.Vault).WithContext(params.Context), string(NoteSyncNeedPush))
-
-				h.App.Logger().Info("manual merge conflict intercepted on direct NoteModify, blocked and sent 530",
-					zap.String(logger.FieldTraceID, c.TraceID),
-					zap.String(logger.FieldPath, params.Path))
-				return
-			}
-
-			c.DiffMergePathsMu.RLock()
-			_, mergeIsNeed := c.DiffMergePaths[params.Path]
-			c.DiffMergePathsMu.RUnlock()
-
-			if mergeIsNeed {
-				c.DiffMergePathsMu.Lock()
-				delete(c.DiffMergePaths, params.Path)
-				c.DiffMergePathsMu.Unlock()
-
-				// If client resolves conflict manually, write directly and broadcast to others
-				// 如果客户端手动解决了冲突，直接写入并广播给其他端
-				if params.IsConflictResolved {
-					h.App.Logger().Info("conflict resolved manually by client, writing directly",
-						zap.String(logger.FieldTraceID, c.TraceID),
-						zap.String(logger.FieldPath, params.Path))
-					isExcludeSelf = false
-				} else if c.OfflineSyncStrategy() == "" {
-					h.App.Logger().Debug("no offline sync strategy, skipping merge, using client to override server",
-						zap.String(logger.FieldTraceID, c.TraceID),
-						zap.Int64(logger.FieldUID, c.User.UID),
-						zap.String(logger.FieldPath, params.Path))
-
-					c.DiffMergePathsMu.Lock()
-					delete(c.DiffMergePaths, params.Path)
-					c.DiffMergePathsMu.Unlock()
-
-					// Skip merge and use client to override server directly when server version is found to be an ancestor of client version
-					// 当发现服务器版本是客户端版本的前身时，跳过合并，直接使用客户端覆盖服务端
-				} else if serverHash == baseHash {
-					h.App.Logger().Debug("server version is client version's ancestor, skipping merge, using client to override server",
-						zap.String(logger.FieldTraceID, c.TraceID),
-						zap.Int64(logger.FieldUID, c.User.UID),
-						zap.String(logger.FieldPath, params.Path),
-						zap.String("baseHash", baseHash))
-
-					// Perform merge operation
-					// 执行合并操作
-					// case 1: baseHash is empty, client side creates new note, note with same name exists on server
-					// case 1: baseHash 为空时，插件端 新创建笔记, 服务端存在同名笔记
-					// case 2: baseHash is not empty, client side note and server side note have same base source, server side modification time is later than client side
-					// case 2: baseHash 不为空时，插件端 笔记 和 服务端笔记 同一base源 , 服务端笔记版修改时间大于插件端
-					// case 3: baseHash is not empty, client side note and server side note have same base source, server side modification time is earlier than client side
-					// case 3: baseHash 不为空时，插件端 笔记 和 服务端笔记 同一base源 , 服务端笔记版修改时间小于插件端
-					// case 4: baseHash is not empty, client side note and server side note from different base source, server side modification time is later than client side
-					// case 4: baseHash 不为空时，插件端 笔记 和 服务端笔记 不同base源, 服务端笔记版修改时间大于插件端
-					// case 5: baseHash is not empty, client side note and server side note from different base source, server side modification time is earlier than client side
-					// case 5: baseHash 不为空时，插件端 笔记 和 服务端笔记 不同base源, 服务端笔记版修改时间小于插件端
-					// Question 1: Some edited content matches server note snapshot but time dimension differs, they should not be identified as the same version
-					// 问题1. 某编辑内容和服务器笔记快照一致 但是时间维度不一致 不应该将他们识别为同一版本
-					// Question 2: Because historical snapshots are only generated every 30s... client side basehash has a high probability of not finding basehash, and we can't generate a snapshot for every change... too wasteful.
-					// 问题2. 因为历史快照是 30s 才生成一份.. 导致插件端的basehash 有很大概率找不到 basehash, 又不能每次变更都生成一个快照.. 太浪费了
-				} else {
-
-					h.App.Logger().Info("potential merge conflict detected",
-						zap.String(logger.FieldTraceID, c.TraceID),
-						zap.Int64(logger.FieldUID, c.User.UID),
-						zap.String(logger.FieldPath, params.Path),
-						zap.String("serverHash", serverHash),
-						zap.String("baseHash", baseHash),
-						zap.String("contentHash", contentHash),
-						zap.String("offlineSyncStrategy", c.OfflineSyncStrategy()))
-
-					// If it's a diff merge, perform merge logic
-					// Note: Logic to skip merge based on contentHash matching historical snapshot has been removed
-					// Reason: This logic caused valid user modifications to be silently discarded (when content happened to be same as some historical snapshot)
-					// 如果是 diff 合并，需要执行合并逻辑
-					// 注意：已移除基于 contentHash 匹配历史快照跳过合并的逻辑
-					// 原因：该逻辑会导致用户有效修改被静默丢弃（当内容恰好与某个历史快照相同时）
-
-					var baseContent string
-					var baseHashNotFound bool
-
-					// Find merge base version
-					// When baseHash is valid and different from contentHash, try to find it in history
-					// 查找合并基准版本
-					// 当 baseHash 有效且与 contentHash 不同时，尝试从历史记录中查找
-					if !params.BaseHashMissing {
-						noteHistory, err := h.App.NoteHistoryService.GetByNoteIDAndHash(ctx, c.User.UID, nodeCheck.ID, baseHash)
-						if err != nil {
-							h.respondError(c, code.ErrorNoteModifyOrCreateFailed, err, "websocket_router.note.NoteModify.GetByNoteIDAndHash")
-							return
-						}
-
-						if noteHistory != nil {
-							baseContent = noteHistory.Content
-						} else {
-							// History record not found
-							// 历史记录未找到
-							h.App.Logger().Warn("history record not found for baseHash",
-								zap.String(logger.FieldTraceID, c.TraceID),
-								zap.Int64(logger.FieldUID, c.User.UID),
-								zap.String(logger.FieldPath, params.Path),
-								zap.String("baseHash", baseHash))
-							baseHashNotFound = true
-						}
-					} else {
-						// baseHash is empty or client marked as unavailable
-						// baseHash 为空或客户端标记为不可用
-						if baseHash == "" || params.BaseHashMissing {
-							h.App.Logger().Warn("baseHash is empty or missing",
-								zap.String(logger.FieldTraceID, c.TraceID),
-								zap.Int64(logger.FieldUID, c.User.UID),
-								zap.String(logger.FieldPath, params.Path),
-								zap.Bool("baseHashMissing", params.BaseHashMissing))
-							baseHashNotFound = true
-						}
-					}
-
-					// When baseHash is not found, use server current content as base and continue merging
-					// This usually happens when: another device goes online to sync during the delayed historical record creation (20s)
-					// Using server content as base correctly merges in most scenarios
-					// 当 baseHash 找不到时，使用服务端当前内容作为 base 继续合并
-					// 这种情况通常发生在：历史记录延迟创建（20秒）期间另一设备上线同步
-					// 使用服务端内容作为 base 在大多数场景下能正确合并
-					if baseHashNotFound {
-						h.App.Logger().Warn("baseHash not found, using server content as merge base",
-							zap.String(logger.FieldTraceID, c.TraceID),
-							zap.Int64(logger.FieldUID, c.User.UID),
-							zap.String(logger.FieldPath, params.Path),
-							zap.String("baseHash", baseHash),
-							zap.Bool("baseHashMissing", params.BaseHashMissing))
-						baseContent = nodeCheck.Content
-					}
-
-					clientContent := params.Content
-					serverContent := nodeCheck.Content
-
-					// If strategy is manualMerge, block and return 530 error with three versions
-					// 如果策略是手动合并，则拦截并返回带三版本内容的 530 错误
-					if c.OfflineSyncStrategy() == "manualMerge" {
-						c.ToResponse(code.ErrorSyncConflict.WithData(map[string]interface{}{
-							"path":          params.Path,
-							"pathHash":      params.PathHash,
-							"serverContent": serverContent,
-							"baseContent":   baseContent,
-							"serverHash":    serverHash,
-						}).WithVault(params.Vault).WithContext(params.Context), string(NoteSyncNeedPush))
-
-						h.App.Logger().Info("manual merge strategy: merge blocked, sent conflict contents to client",
-							zap.String(logger.FieldTraceID, c.TraceID),
-							zap.String(logger.FieldPath, params.Path))
-						return
-					}
-
-					// Determine patch application order
-					// ignoreTimeMerge strategy: ignore timestamp, fixed use client priority
-					// When both sides modify different areas, result is consistent (patch application order doesn't affect)
-					// When both sides modify same area, hasConflict will detect conflict and create conflict file
-					// 确定 patch 应用顺序
-					// ignoreTimeMerge 策略：忽略时间戳，固定使用客户端优先
-					// 当两边修改不同区域时，结果一致（patch 应用顺序不影响）
-					// 当两边修改同一区域时，hasConflict 会检测到冲突并创建冲突文件
-					var pc1First bool
-					if c.OfflineSyncStrategy() == "ignoreTimeMerge" {
-						pc1First = true
-					} else {
-						// Other strategies: use time to determine priority
-						// 其他策略：使用时间决定优先级
-						pc1First = params.Mtime <= nodeCheck.Mtime
-					}
-
-					var mergeResult diff.MergeResult
-					if !baseHashNotFound {
-						// Use text merge with conflict detection
-						// 使用带冲突检测的文本检测
-						mergeResult, err = diff.MergeTexts(baseContent, clientContent, serverContent, pc1First)
-						if err != nil {
-							h.respondError(c, code.ErrorNoteModifyOrCreateFailed, err, "websocket_router.note.NoteModify.MergeTexts")
-							return
-						}
-
-						h.App.Logger().Info("merge completed",
-							zap.String(logger.FieldTraceID, c.TraceID),
-							zap.Int64(logger.FieldUID, c.User.UID),
-							zap.String(logger.FieldPath, params.Path),
-							zap.Bool("hasConflict", mergeResult.HasConflict),
-							zap.Int("baseLen", len(baseContent)),
-							zap.Int("clientLen", len(clientContent)),
-							zap.Int("serverLen", len(serverContent)),
-							zap.Int("resultLen", len(mergeResult.Content)),
-							zap.Bool("pc1First", pc1First))
-					}
-
-					// Check if conflict exists, perform further merge operations
-					// 检查是否存在冲突， 执行进一步合并操作
-					if mergeResult.HasConflict || baseHashNotFound {
-
-						// Force merge to keep all text from PC1 and PC2
-						// 强制合并 保留PC1 PC2全部文本
-						mergeResult.Content, err = diff.MergeTextsIgnoreConflictIgnoreDelete(baseContent, clientContent, serverContent, pc1First)
-						if err != nil {
-							h.respondError(c, code.ErrorNoteModifyOrCreateFailed, err, "websocket_router.note.NoteModify.MergeTextsIgnoreConflictIgnoreDelete")
-							return
-						}
-
-						// 创建冲突文件保存客户端内容
-						// Create conflict file to preserve the client-side content
-						conflictReq := &dto.ConflictFileRequest{
-							Vault:             params.Vault,
-							OriginalPath:      params.Path,
-							ClientContent:     params.Content,
-							ClientContentHash: params.ContentHash,
-							Ctime:             params.Ctime,
-							Mtime:             params.Mtime,
-						}
-
-						conflictResp, err := h.App.ConflictService.CreateConflictFile(ctx, c.User.UID, conflictReq)
-						if err != nil {
-							h.App.Logger().Error("failed to create conflict file",
-								zap.String(logger.FieldTraceID, c.TraceID),
-								zap.Int64(logger.FieldUID, c.User.UID),
-								zap.String(logger.FieldPath, params.Path),
-								zap.Error(err))
-							h.respondError(c, code.ErrorNoteModifyOrCreateFailed, err, "websocket_router.note.NoteModify.CreateConflictFile")
-							return
-						}
-
-						h.App.Logger().Info("merge conflict detected, conflict file created",
-							zap.String(logger.FieldTraceID, c.TraceID),
-							zap.Int64(logger.FieldUID, c.User.UID),
-							zap.String(logger.FieldPath, params.Path),
-							zap.String("conflictPath", conflictResp.ConflictPath),
-							zap.String("conflictInfo", mergeResult.ConflictInfo))
-
-						// Notify triggering client of the merge conflict; force-merge result still
-						// continues below and is written to the original path as usual
-						// 通知触发端出现合并冲突；强制合并结果仍按下方现有流程写回原路径
-						c.ToResponse(code.ErrorSyncConflict.WithData(dto.NoteSyncNeedPushMessage{
-							Path:     params.Path,
-							PathHash: params.PathHash,
-						}).WithVault(params.Vault).WithContext(params.Context), string(NoteSyncNeedPush))
-					}
-
-					params.Content = mergeResult.Content
-					params.ContentHash = util.EncodeHash32(params.Content)
-					params.Mtime = timex.Now().UnixMilli()
-
-					isExcludeSelf = false
-
-				}
-			}
-
-		}
-
-		_, note, err := noteSvc.ModifyOrCreate(ctx, c.User.UID, params, true, checkedNote)
-		if err != nil {
-			// 陈旧重报被墓碑闸门拒绝：仅静默确认以清理客户端 pending 状态
-			// （不广播、不推进同步水位），并补发删除指令让该客户端清理本地残留。
-			if errors.Is(err, code.ErrorStaleReviveRejected) {
-				c.ToResponse(code.Success.WithData(dto.NoteModifyAckMessage{
-					Path:     params.Path,
-					PathHash: params.PathHash,
-				}).WithVault(params.Vault).WithContext(params.Context), string(NoteModifyAck))
-				if checkedNote != nil {
-					c.ToResponse(code.Success.WithData(dto.NoteSyncDeleteMessage{
-						Path:             checkedNote.Path,
-						PathHash:         checkedNote.PathHash,
-						Ctime:            checkedNote.Ctime,
-						Mtime:            checkedNote.Mtime,
-						Size:             checkedNote.Size,
-						UpdatedTimestamp: checkedNote.UpdatedTimestamp,
-					}).WithVault(params.Vault).WithContext(params.Context), string(NoteSyncDelete))
-				}
-				return
-			}
-			h.respondError(c, code.ErrorNoteModifyOrCreateFailed, err, "websocket_router.note.NoteModify.ModifyOrCreate")
-			return
-		}
-
-		if note == nil {
-			// Content already stored (same mtime and hash): ack so the client clears its pending queue
-			var lastTime int64
-			if nodeCheck != nil {
-				lastTime = nodeCheck.UpdatedTimestamp
-			}
-			c.ToResponse(code.Success.WithData(dto.NoteModifyAckMessage{
-				LastTime: lastTime,
-				Path:     params.Path,
-				PathHash: params.PathHash,
-			}).WithVault(params.Vault).WithContext(params.Context), string(NoteModifyAck))
-			return
-		}
-
-		// 通知发送方上传已确认，携带 lastTime 和 path 供客户端更新 hashManager
-		// Notify sender of successful write with lastTime and path for client hashManager update
-		c.ToResponse(code.Success.WithData(dto.NoteModifyAckMessage{
-			LastTime: note.UpdatedTimestamp,
-			Path:     note.Path,
-			PathHash: note.PathHash,
-		}).WithVault(params.Vault).WithContext(params.Context), string(NoteModifyAck))
-		c.BroadcastResponse(code.Success.WithData(
-			dto.NoteSyncModifyMessage{
-				Path:             note.Path,
-				PathHash:         note.PathHash,
-				Content:          note.Content,
-				ContentHash:      note.ContentHash,
-				Ctime:            note.Ctime,
-				Mtime:            note.Mtime,
-				UpdatedTimestamp: note.UpdatedTimestamp,
-			},
-		).WithVault(params.Vault), isExcludeSelf, NoteSyncModify)
-		return
-
-	case "UpdateMtime":
-		// Notify client of note modification time update
-		// 通知 客户端 Note 修改时间更新
-		c.ToResponse(code.Success.WithData(
-			dto.NoteSyncMtimeMessage{
-				Path:             nodeCheck.Path,
-				Ctime:            nodeCheck.Ctime,
-				Mtime:            nodeCheck.Mtime,
-				UpdatedTimestamp: nodeCheck.UpdatedTimestamp,
-			},
-		).WithVault(params.Vault).WithContext(params.Context), NoteSyncMtime)
-		return
-	default:
-		// SuccessNoUpdate 场景也需发 NoteModifyAck，避免客户端 pendingNoteModifies 条目泄漏导致无限重传
-		// SuccessNoUpdate also needs NoteModifyAck to prevent client pendingNoteModifies leak causing infinite re-upload
-		if nodeCheck != nil {
-			c.ToResponse(code.Success.WithData(dto.NoteModifyAckMessage{
-				LastTime: nodeCheck.UpdatedTimestamp,
-				Path:     params.Path,
-				PathHash: params.PathHash,
-			}).WithVault(params.Vault).WithContext(params.Context), string(NoteModifyAck))
-		} else {
-			c.ToResponse(code.SuccessNoUpdate.WithVault(params.Vault).WithContext(params.Context))
-		}
-		return
-	}
+	h.writeNote(c, noteSvc, *params, checkParams)
 }
 
 // NoteModifyCheck checks the necessity of file modification
@@ -1016,6 +612,46 @@ func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSy
 		}
 	}
 
+	// Only unchanged candidates missing from the incremental result need a second lookup.
+	candidates := make(map[string]struct{})
+	for key, n := range cNotes {
+		if !n.BaseHashMissing && n.BaseHash != "" && n.BaseHash == n.ContentHash {
+			candidates[key] = struct{}{}
+		}
+	}
+	for _, n := range list {
+		delete(candidates, n.PathHash)
+	}
+	if len(candidates) > 0 {
+		hashes := make([]string, 0, len(candidates))
+		for key := range candidates {
+			hashes = append(hashes, key)
+		}
+		extra, e := noteSvc.ListMetaByPathHashes(ctx, c.User.UID, params.Vault, hashes)
+		if e != nil {
+			h.App.Logger().Warn("note metadata lookup failed; requesting upload", zap.Error(e))
+		} else {
+			for _, n := range extra {
+				list = append(list, n)
+			}
+		}
+	}
+	upload := func(path, key string) {
+		if c.OfflineSyncStrategy() != "" {
+			c.DiffMergePathsMu.Lock()
+			if c.DiffMergePaths == nil {
+				c.DiffMergePaths = make(map[string]pkgapp.DiffMergeEntry)
+			}
+			c.DiffMergePaths[path] = pkgapp.DiffMergeEntry{CreatedAt: time.Now()}
+			c.DiffMergePathsMu.Unlock()
+		}
+		messageQueue = append(messageQueue, dto.WSQueuedMessage{Context: params.Context, Action: NoteSyncNeedPush, Data: dto.NoteSyncNeedPushMessage{Path: path, PathHash: key}})
+		needUploadCount++
+	}
+	download := func(note *dto.NoteDTO) {
+		messageQueue = append(messageQueue, dto.WSQueuedMessage{Context: params.Context, Action: NoteSyncModify, NoteID: note.ID, Data: dto.NoteSyncModifyMessage{Path: note.Path, PathHash: note.PathHash, ContentHash: note.ContentHash, Ctime: note.Ctime, Mtime: note.Mtime, UpdatedTimestamp: note.UpdatedTimestamp}})
+		needModifyCount++
+	}
 	for _, note := range list {
 		// 如果该笔记是客户端刚才通过参数告知删除的，则跳过下发
 		if _, ok := cDelNotesKeys[note.PathHash]; ok {
@@ -1058,74 +694,15 @@ func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSy
 				} else if note.ContentHash != cNote.ContentHash {
 					// Content inconsistent
 					// 内容不一致
-					if cNote.Mtime < note.Mtime {
-
-						switch c.OfflineSyncStrategy() {
-						// When ignore time and merge or manual merge, register those needing merge, notify client to upload note
-						//当忽略时间并合并或手动合并时,登记需要合并的, 通知客户端上传笔记
-						case "ignoreTimeMerge", "manualMerge":
-
-							c.DiffMergePathsMu.Lock()
-							c.DiffMergePaths[note.Path] = pkgapp.DiffMergeEntry{CreatedAt: time.Now()}
-							c.DiffMergePathsMu.Unlock()
-
-							// Add message to queue instead of sending immediately
-							// 将消息添加到队列而非立即发送
-							messageQueue = append(messageQueue, dto.WSQueuedMessage{
-								Context: params.Context,
-								Action:  NoteSyncNeedPush,
-								Data: dto.NoteSyncNeedPushMessage{
-									Path:     note.Path,
-									PathHash: note.PathHash,
-								},
-							})
-							needUploadCount++
-						// When only new notes are merged, since local note is older, server notifies client to override local with cloud note
-						// Don't set, default override as well
-						// 当设置新笔记才进行合并, 因为本地笔记比较老, 服务器通知客户端使用云端笔记覆盖本地
-						// 不设置 默认也一样覆盖
-						case "newTimeMerge", "":
-							// 将消息添加到队列而非立即发送；正文留空，交由 sendSyncPage 在实际发送该页时按需回填
-							// （note 来自哈希比对阶段的元数据查询，未加载正文）
-							messageQueue = append(messageQueue, dto.WSQueuedMessage{
-								Context: params.Context,
-								Action:  NoteSyncModify,
-								NoteID:  note.ID,
-								Data: dto.NoteSyncModifyMessage{
-									Path:             note.Path,
-									PathHash:         note.PathHash,
-									ContentHash:      note.ContentHash,
-									Ctime:            note.Ctime,
-									Mtime:            note.Mtime,
-									UpdatedTimestamp: note.UpdatedTimestamp,
-								},
-							})
-							needModifyCount++
-						}
-						// Server modification time is newer than client, notify client to update note
-						// 服务端修改时间比客户端新, 通知客户端更新笔记
-
+					strategy := c.OfflineSyncStrategy()
+					decision := decideNoteWrite(strategy, cNote.BaseHash, cNote.ContentHash, note.ContentHash, cNote.BaseHashMissing, cNote.SentHashes, params.SentHashesSupported, false)
+					if decision == rejectNote {
+						h.App.Logger().Info("reject stale note", noteFields(c, "NoteSync", params.Vault, note.Path, params.Context, cNote.BaseHash, cNote.ContentHash, note.ContentHash)...)
+						download(note)
+					} else if decision == legacyNote && cNote.Mtime < note.Mtime && (strategy == "" || strategy == "newTimeMerge") {
+						download(note)
 					} else {
-						// Client note is newer than server, notify client to upload note
-						// 客户端笔记 比服务端笔记新, 通知客户端上传笔记
-
-						if c.OfflineSyncStrategy() == "ignoreTimeMerge" || c.OfflineSyncStrategy() == "newTimeMerge" || c.OfflineSyncStrategy() == "manualMerge" {
-							c.DiffMergePathsMu.Lock()
-							c.DiffMergePaths[note.Path] = pkgapp.DiffMergeEntry{CreatedAt: time.Now()}
-							c.DiffMergePathsMu.Unlock()
-						}
-
-						// Add message to queue instead of sending immediately
-						// 将消息添加到队列而非立即发送
-						messageQueue = append(messageQueue, dto.WSQueuedMessage{
-							Context: params.Context,
-							Action:  NoteSyncNeedPush,
-							Data: dto.NoteSyncNeedPushMessage{
-								Path:     note.Path,
-								PathHash: note.PathHash,
-							},
-						})
-						needUploadCount++
+						upload(note.Path, note.PathHash)
 					}
 				} else {
 					// Content matches, but modification time differs, notify client to update note mtime
@@ -1145,56 +722,14 @@ func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSy
 					needSyncMtimeCount++
 				}
 			} else {
-				// File client doesn't have, notify client to create file
-				// 客户端没有的文件, 通知客户端创建文件
-				// 将消息添加到队列而非立即发送；正文留空，交由 sendSyncPage 按需回填
-				messageQueue = append(messageQueue, dto.WSQueuedMessage{
-					Context: params.Context,
-					Action:  NoteSyncModify,
-					NoteID:  note.ID,
-					Data: dto.NoteSyncModifyMessage{
-						Path:             note.Path,
-						PathHash:         note.PathHash,
-						ContentHash:      note.ContentHash,
-						Ctime:            note.Ctime,
-						Mtime:            note.Mtime,
-						UpdatedTimestamp: note.UpdatedTimestamp,
-					},
-				})
-				needModifyCount++
+				download(note)
 			}
 		}
 	}
-
-	// Use syncStartTime (recorded before query) as lastTime to prevent writes that occurred
-	// during query processing from being permanently missed on the next incremental sync.
-	// 使用查询前记录的 syncStartTime 作为 lastTime，防止查询处理期间的写入在下次增量同步时被永久遗漏。
 	lastTime = syncStartTime
-	if len(cNotesKeys) > 0 {
-		for pathHash := range cNotesKeys {
-			note := cNotes[pathHash]
-
-			if c.OfflineSyncStrategy() == "ignoreTimeMerge" || c.OfflineSyncStrategy() == "newTimeMerge" || c.OfflineSyncStrategy() == "manualMerge" {
-				c.DiffMergePathsMu.Lock()
-				c.DiffMergePaths[note.Path] = pkgapp.DiffMergeEntry{CreatedAt: time.Now()}
-				c.DiffMergePathsMu.Unlock()
-			}
-
-			// Add message to queue instead of sending immediately
-			// 将消息添加到队列而非立即发送
-			messageQueue = append(messageQueue, dto.WSQueuedMessage{
-				Context: params.Context,
-				Action:  NoteSyncNeedPush,
-				Data: dto.NoteSyncNeedPushMessage{
-					Path:     note.Path,
-					PathHash: note.PathHash,
-				},
-			})
-
-			needUploadCount++
-		}
+	for key := range cNotesKeys {
+		upload(cNotes[key].Path, key)
 	}
-
 	c.IsFirstSync = true
 
 	// Send NoteSyncEnd message, containing all counts

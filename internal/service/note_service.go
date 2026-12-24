@@ -24,9 +24,19 @@ import (
 	"gorm.io/gorm"
 )
 
+var ErrNoteChanged = errors.New("note changed before write")
+
+func NoteWriteState(n *domain.Note) dto.NoteWriteState {
+	if n == nil {
+		return dto.NoteWriteState{}
+	}
+	return dto.NoteWriteState{Exists: true, Deleted: n.Action == domain.NoteActionDelete, Hash: n.ContentHash}
+}
+
 // NoteService defines the note business service interface
 // NoteService 定义笔记业务服务接口
 type NoteService interface {
+	ListMetaByPathHashes(ctx context.Context, uid int64, vault string, hashes []string) (map[string]*dto.NoteDTO, error)
 	// Get retrieves a single note
 	// Get 获取单条笔记
 	Get(ctx context.Context, uid int64, params *dto.NoteGetRequest) (*dto.NoteDTO, error)
@@ -153,24 +163,24 @@ type NoteService interface {
 // noteService implementation of NoteService interface
 // noteService 实现 NoteService 接口
 type noteService struct {
-	userRepo       domain.UserRepository      // User repository // 用户仓库
-	noteRepo       domain.NoteRepository      // Note repository // 笔记仓库
-	noteLinkRepo   domain.NoteLinkRepository  // Note link repository // 笔记链接仓库
-	fileRepo       domain.FileRepository      // File repository // 文件仓库
-	shareRepo      domain.UserShareRepository // Share repository for auto-revoke on delete // 分享仓库（删除时自动撤销）
+	userRepo       domain.UserRepository        // User repository // 用户仓库
+	noteRepo       domain.NoteRepository        // Note repository // 笔记仓库
+	noteLinkRepo   domain.NoteLinkRepository    // Note link repository // 笔记链接仓库
+	fileRepo       domain.FileRepository        // File repository // 文件仓库
+	shareRepo      domain.UserShareRepository   // Share repository for auto-revoke on delete // 分享仓库（删除时自动撤销）
 	historyRepo    domain.NoteHistoryRepository // Note history repository // 笔记历史仓库（rename 时迁移历史归属）
-	vaultService   VaultService               // Vault service // 仓库服务
-	folderService  FolderService              // Folder service // 文件夹服务
-	syncLogService SyncLogService             // Sync log service // 同步日志服务
-	sf             *singleflight.Group        // Singleflight group // 并发请求合并组
-	kmu            *keyedmutex.KeyedMutex     // Per-key mutex for write paths that must not share results across callers // 用于写路径的按 key 互斥锁，避免调用方之间共享结果
-	clientType     string                     // Client type // 客户端类型
-	clientName     string                     // Client name // 客户端名称
-	clientVer      string                     // Client version // 客户端版本
-	config         *ServiceConfig             // Service configuration // 服务配置
-	backupService  BackupService              // Backup service // 备份服务
-	gitSyncService GitSyncService             // Git sync service // Git 同步服务
-	countTimers    *sync.Map                  // Timers for CountSizeSum debounce // CountSizeSum 防抖计时器
+	vaultService   VaultService                 // Vault service // 仓库服务
+	folderService  FolderService                // Folder service // 文件夹服务
+	syncLogService SyncLogService               // Sync log service // 同步日志服务
+	sf             *singleflight.Group          // Singleflight group // 并发请求合并组
+	kmu            *keyedmutex.KeyedMutex       // Per-key mutex for write paths that must not share results across callers // 用于写路径的按 key 互斥锁，避免调用方之间共享结果
+	clientType     string                       // Client type // 客户端类型
+	clientName     string                       // Client name // 客户端名称
+	clientVer      string                       // Client version // 客户端版本
+	config         *ServiceConfig               // Service configuration // 服务配置
+	backupService  BackupService                // Backup service // 备份服务
+	gitSyncService GitSyncService               // Git sync service // Git 同步服务
+	countTimers    *sync.Map                    // Timers for CountSizeSum debounce // CountSizeSum 防抖计时器
 }
 
 // NewNoteService creates NoteService instance
@@ -316,7 +326,10 @@ func (s *noteService) UpdateCheckWithNote(ctx context.Context, uid int64, params
 		return "", nil, nil, err
 	}
 
-	note, _ := s.noteRepo.GetAllByPathHash(ctx, params.PathHash, vaultID, uid)
+	note, err := s.noteRepo.GetAllByPathHash(ctx, params.PathHash, vaultID, uid)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil, nil, err
+	}
 	mode, noteDTO, err := s.evalUpdateCheck(ctx, uid, note, params)
 	return mode, note, noteDTO, err
 }
@@ -400,10 +413,24 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 	}
 	defer unlock()
 
+	if params.Expected != nil {
+		current, readErr := s.noteRepo.GetAllByPathHash(ctx, params.PathHash, vaultID, uid)
+		if readErr != nil && !errors.Is(readErr, gorm.ErrRecordNotFound) {
+			return false, nil, readErr
+		}
+		if NoteWriteState(current) != *params.Expected {
+			if current == nil {
+				return false, nil, ErrNoteChanged
+			}
+			return false, s.domainToDTO(current), ErrNoteChanged
+		}
+		preFetchedNote = current
+	}
+
 	modifyOrCreate := func() (any, error) {
 		var isNew bool
 		note := preFetchedNote
-		if note == nil {
+		if note == nil && params.Expected == nil {
 			note, _ = s.noteRepo.GetAllByPathHash(ctx, params.PathHash, vaultID, uid)
 		}
 
@@ -1573,3 +1600,19 @@ func (s *noteService) CleanDuplicateNotesAll(ctx context.Context) error {
 // Ensure noteService implements NoteService interface
 // 确保 noteService 实现了 NoteService interface
 var _ NoteService = (*noteService)(nil)
+
+func (s *noteService) ListMetaByPathHashes(ctx context.Context, uid int64, vault string, hashes []string) (map[string]*dto.NoteDTO, error) {
+	id, err := s.vaultService.MustGetID(ctx, uid, vault)
+	if err != nil {
+		return nil, err
+	}
+	notes, err := s.noteRepo.ListByPathHashesMeta(ctx, hashes, id, uid)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]*dto.NoteDTO, len(notes))
+	for k, n := range notes {
+		result[k] = s.domainToDTO(n)
+	}
+	return result, nil
+}

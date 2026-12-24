@@ -75,6 +75,9 @@ message NoteSyncCheckRequest {
     string contentHash = 3;
     int64 mtime = 4;
     int64 ctime = 5;
+    string baseHash = 5000;
+    bool baseHashMissing = 5001;
+    repeated string sentHashes = 5002;
 }
 
 message NoteSyncDelNote {
@@ -91,6 +94,7 @@ message NoteSyncRequest {
     repeated NoteSyncDelNote missingNotes = 6;
     int32 batchIndex = 7;
     int32 totalBatches = 8;
+    bool sentHashesSupported = 5000;
 }
 
 message NoteModifyOrCreateRequest {
@@ -106,6 +110,8 @@ message NoteModifyOrCreateRequest {
     bool createOnly = 10;
     string context = 11;
     bool isConflictResolved = 12;
+    repeated string sentHashes = 5000;
+    bool sentHashesSupported = 5001;
 }
 
 message NoteUpdateCheckRequest {
@@ -200,6 +206,8 @@ message NoteModifyAckMessage {
     int64 lastTime = 1;
     string path = 2;
     string pathHash = 3;
+    bool rejected = 5000;
+    string contentHash = 5001;
 }
 
 message NoteRenameAckMessage {

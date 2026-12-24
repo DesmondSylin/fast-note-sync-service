@@ -66,9 +66,11 @@ type NoteSyncDeleteMessage struct {
 // NoteModifyAckMessage note modify operation ACK, sent back to sender after server processes NoteModify
 // NoteModifyAckMessage 笔记修改操作 ACK，服务端处理完 NoteModify 后回发给发送方
 type NoteModifyAckMessage struct {
-	LastTime int64  `json:"lastTime"` // Server write timestamp // 服务端写入时间戳
-	Path     string `json:"path"`     // Note path // 笔记路径
-	PathHash string `json:"pathHash"` // Path hash // 路径哈希值
+	LastTime    int64  `json:"lastTime"` // Server write timestamp // 服务端写入时间戳
+	Path        string `json:"path"`     // Note path // 笔记路径
+	PathHash    string `json:"pathHash"` // Path hash // 路径哈希值
+	Rejected    bool   `json:"rejected,omitempty"`
+	ContentHash string `json:"contentHash,omitempty"`
 }
 
 // NoteRenameAckMessage note rename operation ACK, sent back to sender after server processes NoteRename

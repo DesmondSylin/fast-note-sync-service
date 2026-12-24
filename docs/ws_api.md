@@ -204,3 +204,9 @@ Content-Type: application/json
 ---
 
 *注：文档中所有 `int64` 时间戳除 `lastTime`(毫秒) 外均默认为 **秒**。*
+
+### Note overwrite protection (JSON and Protobuf)
+
+- `NoteSync` and `NoteModify` set `sentHashesSupported` even when the list is empty. Each entry in `NoteSync.notes` carries `baseHash`, `baseHashMissing` and `sentHashes`. For `NoteModify` these fields are on the request. The list contains up to 20 prior unconfirmed uploads for this path, oldest first.
+- `NoteModifyAck.contentHash` identifies the original request. A stale unchanged copy receives `rejected=true` and zero `lastTime`, followed by the current note or deletion in the same context. A successful automatic merge also sends zero `lastTime` and the merged note.
+- With support enabled, the default empty strategy returns 530 on divergent edits with no usable base or a merge conflict. The response includes path, serverHash, serverContent and baseContent when available. Resolve against serverHash and upload with isConflictResolved. A changed server version triggers a new comparison.

@@ -81,9 +81,11 @@ func DeReceiveProtobufToDTO(action WebSocketReceiveAction, data []byte, obj any)
 			dest.LastTime = pbMsg.LastTime
 			dest.BatchIndex = int(pbMsg.BatchIndex)
 			dest.TotalBatches = int(pbMsg.TotalBatches)
+			dest.SentHashesSupported = pbMsg.SentHashesSupported
 			dest.Notes = make([]dto.NoteSyncCheckRequest, len(pbMsg.Notes))
 			for i, v := range pbMsg.Notes {
 				dest.Notes[i] = dto.NoteSyncCheckRequest{
+					BaseHash: v.BaseHash, BaseHashMissing: v.BaseHashMissing, SentHashes: v.SentHashes,
 					Path:        v.Path,
 					PathHash:    v.PathHash,
 					ContentHash: v.ContentHash,
@@ -125,6 +127,8 @@ func DeReceiveProtobufToDTO(action WebSocketReceiveAction, data []byte, obj any)
 			dest.Mtime = pbMsg.Mtime
 			dest.CreateOnly = pbMsg.CreateOnly
 			dest.Context = pbMsg.Context
+			dest.SentHashes = pbMsg.SentHashes
+			dest.SentHashesSupported = pbMsg.SentHashesSupported
 			dest.IsConflictResolved = pbMsg.IsConflictResolved
 			return true, nil
 		}
@@ -793,6 +797,7 @@ func enSendDataPayload(action WebSocketSendAction, data any) ([]byte, error) {
 	case NoteModifyAck:
 		if src, ok := data.(dto.NoteModifyAckMessage); ok {
 			pbMsg := &v1.NoteModifyAckMessage{
+				Rejected: src.Rejected, ContentHash: src.ContentHash,
 				LastTime: src.LastTime,
 				Path:     src.Path,
 				PathHash: src.PathHash,

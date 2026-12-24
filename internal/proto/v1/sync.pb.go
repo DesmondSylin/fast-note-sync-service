@@ -537,14 +537,17 @@ func (x *CheckVersionInfo) GetPipelineWindowDown() int32 {
 }
 
 type NoteSyncCheckRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	PathHash      string                 `protobuf:"bytes,2,opt,name=pathHash,proto3" json:"pathHash,omitempty"`
-	ContentHash   string                 `protobuf:"bytes,3,opt,name=contentHash,proto3" json:"contentHash,omitempty"`
-	Mtime         int64                  `protobuf:"varint,4,opt,name=mtime,proto3" json:"mtime,omitempty"`
-	Ctime         int64                  `protobuf:"varint,5,opt,name=ctime,proto3" json:"ctime,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Path            string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	PathHash        string                 `protobuf:"bytes,2,opt,name=pathHash,proto3" json:"pathHash,omitempty"`
+	ContentHash     string                 `protobuf:"bytes,3,opt,name=contentHash,proto3" json:"contentHash,omitempty"`
+	Mtime           int64                  `protobuf:"varint,4,opt,name=mtime,proto3" json:"mtime,omitempty"`
+	Ctime           int64                  `protobuf:"varint,5,opt,name=ctime,proto3" json:"ctime,omitempty"`
+	BaseHash        string                 `protobuf:"bytes,5000,opt,name=baseHash,proto3" json:"baseHash,omitempty"`
+	BaseHashMissing bool                   `protobuf:"varint,5001,opt,name=baseHashMissing,proto3" json:"baseHashMissing,omitempty"`
+	SentHashes      []string               `protobuf:"bytes,5002,rep,name=sentHashes,proto3" json:"sentHashes,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *NoteSyncCheckRequest) Reset() {
@@ -612,6 +615,27 @@ func (x *NoteSyncCheckRequest) GetCtime() int64 {
 	return 0
 }
 
+func (x *NoteSyncCheckRequest) GetBaseHash() string {
+	if x != nil {
+		return x.BaseHash
+	}
+	return ""
+}
+
+func (x *NoteSyncCheckRequest) GetBaseHashMissing() bool {
+	if x != nil {
+		return x.BaseHashMissing
+	}
+	return false
+}
+
+func (x *NoteSyncCheckRequest) GetSentHashes() []string {
+	if x != nil {
+		return x.SentHashes
+	}
+	return nil
+}
+
 type NoteSyncDelNote struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
@@ -665,17 +689,18 @@ func (x *NoteSyncDelNote) GetPathHash() string {
 }
 
 type NoteSyncRequest struct {
-	state         protoimpl.MessageState  `protogen:"open.v1"`
-	Context       string                  `protobuf:"bytes,1,opt,name=context,proto3" json:"context,omitempty"`
-	Vault         string                  `protobuf:"bytes,2,opt,name=vault,proto3" json:"vault,omitempty"`
-	LastTime      int64                   `protobuf:"varint,3,opt,name=lastTime,proto3" json:"lastTime,omitempty"`
-	Notes         []*NoteSyncCheckRequest `protobuf:"bytes,4,rep,name=notes,proto3" json:"notes,omitempty"`
-	DelNotes      []*NoteSyncDelNote      `protobuf:"bytes,5,rep,name=delNotes,proto3" json:"delNotes,omitempty"`
-	MissingNotes  []*NoteSyncDelNote      `protobuf:"bytes,6,rep,name=missingNotes,proto3" json:"missingNotes,omitempty"`
-	BatchIndex    int32                   `protobuf:"varint,7,opt,name=batchIndex,proto3" json:"batchIndex,omitempty"`
-	TotalBatches  int32                   `protobuf:"varint,8,opt,name=totalBatches,proto3" json:"totalBatches,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state               protoimpl.MessageState  `protogen:"open.v1"`
+	Context             string                  `protobuf:"bytes,1,opt,name=context,proto3" json:"context,omitempty"`
+	Vault               string                  `protobuf:"bytes,2,opt,name=vault,proto3" json:"vault,omitempty"`
+	LastTime            int64                   `protobuf:"varint,3,opt,name=lastTime,proto3" json:"lastTime,omitempty"`
+	Notes               []*NoteSyncCheckRequest `protobuf:"bytes,4,rep,name=notes,proto3" json:"notes,omitempty"`
+	DelNotes            []*NoteSyncDelNote      `protobuf:"bytes,5,rep,name=delNotes,proto3" json:"delNotes,omitempty"`
+	MissingNotes        []*NoteSyncDelNote      `protobuf:"bytes,6,rep,name=missingNotes,proto3" json:"missingNotes,omitempty"`
+	BatchIndex          int32                   `protobuf:"varint,7,opt,name=batchIndex,proto3" json:"batchIndex,omitempty"`
+	TotalBatches        int32                   `protobuf:"varint,8,opt,name=totalBatches,proto3" json:"totalBatches,omitempty"`
+	SentHashesSupported bool                    `protobuf:"varint,5000,opt,name=sentHashesSupported,proto3" json:"sentHashesSupported,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *NoteSyncRequest) Reset() {
@@ -764,22 +789,31 @@ func (x *NoteSyncRequest) GetTotalBatches() int32 {
 	return 0
 }
 
+func (x *NoteSyncRequest) GetSentHashesSupported() bool {
+	if x != nil {
+		return x.SentHashesSupported
+	}
+	return false
+}
+
 type NoteModifyOrCreateRequest struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	Vault              string                 `protobuf:"bytes,1,opt,name=vault,proto3" json:"vault,omitempty"`
-	Path               string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
-	PathHash           string                 `protobuf:"bytes,3,opt,name=pathHash,proto3" json:"pathHash,omitempty"`
-	BaseHash           string                 `protobuf:"bytes,4,opt,name=baseHash,proto3" json:"baseHash,omitempty"`
-	BaseHashMissing    bool                   `protobuf:"varint,5,opt,name=baseHashMissing,proto3" json:"baseHashMissing,omitempty"`
-	Content            string                 `protobuf:"bytes,6,opt,name=content,proto3" json:"content,omitempty"`
-	ContentHash        string                 `protobuf:"bytes,7,opt,name=contentHash,proto3" json:"contentHash,omitempty"`
-	Ctime              int64                  `protobuf:"varint,8,opt,name=ctime,proto3" json:"ctime,omitempty"`
-	Mtime              int64                  `protobuf:"varint,9,opt,name=mtime,proto3" json:"mtime,omitempty"`
-	CreateOnly         bool                   `protobuf:"varint,10,opt,name=createOnly,proto3" json:"createOnly,omitempty"`
-	Context            string                 `protobuf:"bytes,11,opt,name=context,proto3" json:"context,omitempty"`
-	IsConflictResolved bool                   `protobuf:"varint,12,opt,name=isConflictResolved,proto3" json:"isConflictResolved,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Vault               string                 `protobuf:"bytes,1,opt,name=vault,proto3" json:"vault,omitempty"`
+	Path                string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	PathHash            string                 `protobuf:"bytes,3,opt,name=pathHash,proto3" json:"pathHash,omitempty"`
+	BaseHash            string                 `protobuf:"bytes,4,opt,name=baseHash,proto3" json:"baseHash,omitempty"`
+	BaseHashMissing     bool                   `protobuf:"varint,5,opt,name=baseHashMissing,proto3" json:"baseHashMissing,omitempty"`
+	Content             string                 `protobuf:"bytes,6,opt,name=content,proto3" json:"content,omitempty"`
+	ContentHash         string                 `protobuf:"bytes,7,opt,name=contentHash,proto3" json:"contentHash,omitempty"`
+	Ctime               int64                  `protobuf:"varint,8,opt,name=ctime,proto3" json:"ctime,omitempty"`
+	Mtime               int64                  `protobuf:"varint,9,opt,name=mtime,proto3" json:"mtime,omitempty"`
+	CreateOnly          bool                   `protobuf:"varint,10,opt,name=createOnly,proto3" json:"createOnly,omitempty"`
+	Context             string                 `protobuf:"bytes,11,opt,name=context,proto3" json:"context,omitempty"`
+	IsConflictResolved  bool                   `protobuf:"varint,12,opt,name=isConflictResolved,proto3" json:"isConflictResolved,omitempty"`
+	SentHashes          []string               `protobuf:"bytes,5000,rep,name=sentHashes,proto3" json:"sentHashes,omitempty"`
+	SentHashesSupported bool                   `protobuf:"varint,5001,opt,name=sentHashesSupported,proto3" json:"sentHashesSupported,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *NoteModifyOrCreateRequest) Reset() {
@@ -892,6 +926,20 @@ func (x *NoteModifyOrCreateRequest) GetContext() string {
 func (x *NoteModifyOrCreateRequest) GetIsConflictResolved() bool {
 	if x != nil {
 		return x.IsConflictResolved
+	}
+	return false
+}
+
+func (x *NoteModifyOrCreateRequest) GetSentHashes() []string {
+	if x != nil {
+		return x.SentHashes
+	}
+	return nil
+}
+
+func (x *NoteModifyOrCreateRequest) GetSentHashesSupported() bool {
+	if x != nil {
+		return x.SentHashesSupported
 	}
 	return false
 }
@@ -1709,6 +1757,8 @@ type NoteModifyAckMessage struct {
 	LastTime      int64                  `protobuf:"varint,1,opt,name=lastTime,proto3" json:"lastTime,omitempty"`
 	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
 	PathHash      string                 `protobuf:"bytes,3,opt,name=pathHash,proto3" json:"pathHash,omitempty"`
+	Rejected      bool                   `protobuf:"varint,5000,opt,name=rejected,proto3" json:"rejected,omitempty"`
+	ContentHash   string                 `protobuf:"bytes,5001,opt,name=contentHash,proto3" json:"contentHash,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1760,6 +1810,20 @@ func (x *NoteModifyAckMessage) GetPath() string {
 func (x *NoteModifyAckMessage) GetPathHash() string {
 	if x != nil {
 		return x.PathHash
+	}
+	return ""
+}
+
+func (x *NoteModifyAckMessage) GetRejected() bool {
+	if x != nil {
+		return x.Rejected
+	}
+	return false
+}
+
+func (x *NoteModifyAckMessage) GetContentHash() string {
+	if x != nil {
+		return x.ContentHash
 	}
 	return ""
 }
@@ -6522,16 +6586,21 @@ const file_internal_proto_v1_sync_proto_rawDesc = "" +
 	"\x0esyncUpChunkNum\x18\x0e \x01(\x05R\x0esyncUpChunkNum\x12*\n" +
 	"\x10syncDownChunkNum\x18\x0f \x01(\x05R\x10syncDownChunkNum\x12*\n" +
 	"\x10pipelineWindowUp\x18\x10 \x01(\x05R\x10pipelineWindowUp\x12.\n" +
-	"\x12pipelineWindowDown\x18\x11 \x01(\x05R\x12pipelineWindowDown\"\x94\x01\n" +
+	"\x12pipelineWindowDown\x18\x11 \x01(\x05R\x12pipelineWindowDown\"\xfd\x01\n" +
 	"\x14NoteSyncCheckRequest\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1a\n" +
 	"\bpathHash\x18\x02 \x01(\tR\bpathHash\x12 \n" +
 	"\vcontentHash\x18\x03 \x01(\tR\vcontentHash\x12\x14\n" +
 	"\x05mtime\x18\x04 \x01(\x03R\x05mtime\x12\x14\n" +
-	"\x05ctime\x18\x05 \x01(\x03R\x05ctime\"A\n" +
+	"\x05ctime\x18\x05 \x01(\x03R\x05ctime\x12\x1b\n" +
+	"\bbaseHash\x18\x88' \x01(\tR\bbaseHash\x12)\n" +
+	"\x0fbaseHashMissing\x18\x89' \x01(\bR\x0fbaseHashMissing\x12\x1f\n" +
+	"\n" +
+	"sentHashes\x18\x8a' \x03(\tR\n" +
+	"sentHashes\"A\n" +
 	"\x0fNoteSyncDelNote\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1a\n" +
-	"\bpathHash\x18\x02 \x01(\tR\bpathHash\"\xcd\x02\n" +
+	"\bpathHash\x18\x02 \x01(\tR\bpathHash\"\x80\x03\n" +
 	"\x0fNoteSyncRequest\x12\x18\n" +
 	"\acontext\x18\x01 \x01(\tR\acontext\x12\x14\n" +
 	"\x05vault\x18\x02 \x01(\tR\x05vault\x12\x1a\n" +
@@ -6542,7 +6611,8 @@ const file_internal_proto_v1_sync_proto_rawDesc = "" +
 	"\n" +
 	"batchIndex\x18\a \x01(\x05R\n" +
 	"batchIndex\x12\"\n" +
-	"\ftotalBatches\x18\b \x01(\x05R\ftotalBatches\"\xf9\x02\n" +
+	"\ftotalBatches\x18\b \x01(\x05R\ftotalBatches\x121\n" +
+	"\x13sentHashesSupported\x18\x88' \x01(\bR\x13sentHashesSupported\"\xcd\x03\n" +
 	"\x19NoteModifyOrCreateRequest\x12\x14\n" +
 	"\x05vault\x18\x01 \x01(\tR\x05vault\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1a\n" +
@@ -6558,7 +6628,11 @@ const file_internal_proto_v1_sync_proto_rawDesc = "" +
 	" \x01(\bR\n" +
 	"createOnly\x12\x18\n" +
 	"\acontext\x18\v \x01(\tR\acontext\x12.\n" +
-	"\x12isConflictResolved\x18\f \x01(\bR\x12isConflictResolved\"\xac\x01\n" +
+	"\x12isConflictResolved\x18\f \x01(\bR\x12isConflictResolved\x12\x1f\n" +
+	"\n" +
+	"sentHashes\x18\x88' \x03(\tR\n" +
+	"sentHashes\x121\n" +
+	"\x13sentHashesSupported\x18\x89' \x01(\bR\x13sentHashesSupported\"\xac\x01\n" +
 	"\x16NoteUpdateCheckRequest\x12\x14\n" +
 	"\x05vault\x18\x01 \x01(\tR\x05vault\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1a\n" +
@@ -6626,11 +6700,13 @@ const file_internal_proto_v1_sync_proto_rawDesc = "" +
 	"\vbaseContent\x18\x04 \x01(\tR\vbaseContent\x12\x1e\n" +
 	"\n" +
 	"serverHash\x18\x05 \x01(\tR\n" +
-	"serverHash\"b\n" +
+	"serverHash\"\xa2\x01\n" +
 	"\x14NoteModifyAckMessage\x12\x1a\n" +
 	"\blastTime\x18\x01 \x01(\x03R\blastTime\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1a\n" +
-	"\bpathHash\x18\x03 \x01(\tR\bpathHash\"b\n" +
+	"\bpathHash\x18\x03 \x01(\tR\bpathHash\x12\x1b\n" +
+	"\brejected\x18\x88' \x01(\bR\brejected\x12!\n" +
+	"\vcontentHash\x18\x89' \x01(\tR\vcontentHash\"b\n" +
 	"\x14NoteRenameAckMessage\x12\x1a\n" +
 	"\blastTime\x18\x01 \x01(\x03R\blastTime\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1a\n" +
